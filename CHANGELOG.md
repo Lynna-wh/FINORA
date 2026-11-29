@@ -1,0 +1,22 @@
+# Changelog FINORA
+
+## [1.1.0] - 2026-11-29
+
+### Ditambahkan & Diperluas (`M01–M23`)
+- **Penanganan Pengembalian Dana (`REFUND`)**: Dukungan *refund* penuh & sebagian pada transaksi pengeluaran dengan entri ledger *double-entry*, validasi batas atas nominal asal, serta pemotongan akurat pada pengeluaran neto, kategori, anggaran (M05), analitik (M08), dan laporan (M09) tanpa menggelembungkan pemasukan.
+- **Impor XLSX Offline Multi-Sheet (M10)**: Pembaca `.xlsx` lokal (`JSZip` di web, `ZipInputStream + XmlPullParser` di Android) dengan pemilih lembar kerja, parsing tanggal/serial Excel, pratinjau valid/duplikat/galat, dan sanitasi karakter formula (`=`, `+`, `-`, `@`).
+- **M16 Subscription & Bill Manager**: Pengelolaan langganan & tagihan utilitas, riwayat perubahan tarif (`SubscriptionPriceHistory`), serta pembayaran *Tandai Lunas* atomik idempoten per `cycleKey`.
+- **M17 Financial Calendar**: Kalender finansial bulanan, mingguan, dan agenda harian gabungan 6 sumber tanpa duplikasi posting buku besar.
+- **M18 Emergency Fund Planner**: Penghitungan kebutuhan dana darurat berdasarkan kategori esensial terpilih, target bulan kustom, progres tabungan tertaut, dan estimasi bulan tercapai.
+- **M19 Cash Flow Forecast**: Proyeksi saldo harian deterministik (`7/30/60/90` hari), pengecualian transfer internal, peringatan defisit/saldo rendah, dan simulasi hipotesis.
+- **M20 Net Worth History**: Grafik & tabel histori kekayaan bersih (`MONTHLY`/`QUARTERLY`/`YEARLY`) dengan pembeda `ACTUAL` vs `RECONSTRUCTED_ESTIMATE` vs `CURRENT` dan deteksi otomatis snapshot *stale* saat ada transaksi *backdated*.
+- **M21 Debt Payoff Planner**: Simulator pelunasan utang *Avalanche*, *Snowball*, dan *Custom Priority* (*read-only* terhadap buku besar) beserta suku bunga tahunan & perbandingan bunga hemat.
+- **M22 Home Screen Widgets (A–E) & M23 Notification Actions**: 5 widget native Jetpack Glance Kotlin (`FinoraGlanceWidgets.kt`) dan `NotificationActionReceiver` dengan `PendingIntent.FLAG_IMMUTABLE`, serta simulator interaktif berlabel eksplisit di pratinjau web.
+- **Skema v3 Non-Destruktif**: `FinoraDatabase.MIGRATION_2_3` (Room v3) dan `DB_VERSION = 3` (IndexedDB), memperluas `M14` Pencarian Global lintas semua modul, serta 19 suite Vitest termasuk benchmark 1k / 10k / 50k transaksi.
+
+## [2.0.0] - 2026-11-29
+
+### Ditambahkan
+- **Arsitektur Buku Besar Ganda (Double-Entry)**: Mesin akuntansi terpusat dengan integer Rupiah (`Long`) untuk saldo akun, arus kas bersih, aset, liabilitas, kekayaan bersih, anggaran, tabungan, serta utang & piutang (memisahkan pokok dan bunga).
+- **Fondasi 15 Modul Awal (M01–M15)** pada pratinjau web interaktif offline-first (IndexedDB) dan struktur sumber native Android Kotlin/Jetpack Compose (`com.finora.finance`).
+- **Keamanan, Cadangan, Ekspor & Pengujian Dasar**: Hashing PIN `PBKDF2-HMAC-SHA256`, enkripsi cadangan `AES-256-GCM`, ekspor PDF/CSV/XLSX, impor CSV, serta 8 suite uji Vitest.

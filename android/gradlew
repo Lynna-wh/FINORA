@@ -1,0 +1,3 @@
+#!/bin/sh
+# Minimal POSIX Gradle wrapper launcher for FINORA
+exec gradle "$@"

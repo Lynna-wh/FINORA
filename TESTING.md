@@ -1,0 +1,51 @@
+# Pengujian & Kriteria Penerimaan FINORA (v1.1)
+
+## 1. Hasil Eksekusi Pengujian Otomatis di Workspace Ini
+
+Perintah yang dijalankan: `npm test` (`npx vitest run`).
+
+- **Status**: **LULUS (2 berkas uji · 19/19 tes lulus dalam 9,45 detik)**.
+  - `tests/finora.test.ts`: **8/8 tes lulus** (`356 ms`)
+  - `tests/v11_modules_and_benchmarks.test.ts`: **11/11 tes lulus** (`7.864 ms`)
+- **Cakupan Uji v2.0 + v1.1 yang Benar-Benar Dieksekusi**:
+  1. Invarian Rupiah (`Long`/Safe Integer), skenario lengkap 13 langkah (transfer, tabungan virtual, utang, piutang, bunga), *overdraft*, reversal edit transaksi, penghapusan bebas *orphan*, dan penguncian `RECONCILED`.
+  2. Hashing PIN `PBKDF2-HMAC-SHA256`, enkripsi/dekripsi cadangan `AES-256-GCM` & checksum `SHA-256`, isolasi data demo (`isDemo`).
+  3. **`REFUND` Penuh/Sebagian (M02/M05/M08/M09)**: Mengurangi pengeluaran neto & anggaran tanpa menaikkan `totalIncome` serta menolak *over-refund*.
+  4. **M16 & M23**: Pembuatan langganan/tagihan, preservasi `SubscriptionPriceHistory`, aksi notifikasi *Tunda 24 Jam* (`snoozeNotificationTarget`), serta *Tandai Lunas* atomik & idempoten.
+  5. **M17 Kalender Keuangan**: Agregasi 6 sumber agenda (*transaksi, langganan, jadwal berulang, jatuh tempo utang, pengingat, agenda kustom*) tanpa mengubah buku besar.
+  6. **M18 Dana Darurat**: Rata-rata kategori esensial terpilih (dikurangi *refund*), progres tabungan tertaut, defisit & ETA.
+  7. **M19 Perkiraan Arus Kas**: Proyeksi deterministik `7/30/60/90` hari, pengecualian transfer internal, dan deteksi peringatan defisit.
+  8. **M20 Histori Kekayaan Bersih**: Snapshot `ACTUAL` vs `RECONSTRUCTED_ESTIMATE` vs `CURRENT`, dan penandaan `isStale = true` saat ada transaksi *backdated*.
+  9. **M21 Perencana Pelunasan Utang & M14 Pencarian Global**: Perbandingan strategi `AVALANCHE`, `SNOWBALL`, `CUSTOM` (*read-only* terhadap buku besar) dan pencarian lintas seluruh modul.
+  10. **M10 Offline XLSX Round-Trip & Keamanan**: Ekspor OpenXML 5 lembar -> `parseXlsxWorkbook` -> `previewTabularImport`, sanitasi injeksi formula (`=SUM(1+1)` -> `SUM(1+1)`), serta penolakan ZIP korup.
+
+## 2. Benchmark Skala TypeScript / Node.js (`1.000` / `10.000` / `50.000` Transaksi)
+
+Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: ini adalah benchmark mesin kalkulasi TypeScript di runtime Node.js/Vitest, **bukan** benchmark runtime SQLite/Android pada perangkat Android fisik):
+
+| Operasi | `N = 1.000` | `N = 10.000` | `N = 50.000` |
+| :--- | ---: | ---: | ---: |
+| Pembentukan Snapshot + Ledger | 1,2 ms | 24,9 ms | 146,2 ms |
+| Pencarian Global + Filter/Sort | 2,5 ms | 23,6 ms | 21,6 ms |
+| Ringkasan Periode & Posisi Finansial | 0,8 ms | 2,5 ms | 5,8 ms |
+| Rincian Kategori & Tren 6 Bulan | 8,5 ms | 16,5 ms | 20,9 ms |
+| Evaluasi Anggaran | 1,1 ms | 3,0 ms | 7,6 ms |
+| Saldo Akun + Audit Rekonsiliasi | 5,0 ms | 43,0 ms | 135,4 ms |
+| Perkiraan Arus Kas 90 Hari | 34,0 ms | 17,2 ms | 20,9 ms |
+| Seri Histori Kekayaan Bersih | 5,2 ms | 14,5 ms | 29,0 ms |
+| Pembuatan Laporan CSV + PDF | 148,1 ms | 1.136,6 ms | 3.943,9 ms |
+| Pemrosesan Jadwal Berulang | 28,8 ms | 316,2 ms | 1.564,8 ms |
+| **Delta Memori Heap (`heapUsed`)** | **8,0 MB** | **31,5 MB** | **98,8 MB** |
+
+## 3. Pengujian Native Android (Tertulis, Membutuhkan JDK/Android SDK Lokal)
+
+- `android/app/src/test/java/com/finora/finance/FinancialEngineTest.kt` (JUnit 4: skenario Rupiah v2.0, `REFUND`, `PlanningEngine` M16–M21, sanitasi formula `XlsxImporter`, dan benchmark 1k/10k).
+- `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt` (Room in-memory & `MIGRATION_2_3` non-destruktif, `recordRefund`, serta idempotensi `markSubscriptionPaid`).
+- **Status di kontainer ini**: *Blocked by a documented technical limitation* (JDK, Gradle, dan Android SDK/Emulator tidak terpasang di kontainer web ini).
+
+## 4. Ringkasan Kesiapan Modul (`M01–M23`)
+
+| Kelompok | Pratinjau Web Interaktif (`src/`) | Kode Native Android (`android/`) |
+| :--- | :--- | :--- |
+| **M01–M21** | Implemented and verified (Vite build, `tsc --noEmit`, 19/19 Vitest) | Implemented (menunggu kompilasi Gradle & Android SDK lokal) |
+| **M22 & M23** | Simulator web interaktif berlabel eksplisit (terverifikasi TS & UI) | Kode Jetpack Glance A–E & `NotificationActionReceiver` tertulis; eksekusi OS/Launcher Android *Blocked by missing Android SDK/Emulator* |

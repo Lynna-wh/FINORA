@@ -1,0 +1,26 @@
+# Arsitektur Keamanan & Privasi FINORA (v1.1)
+
+## 1. Perlindungan PIN, Widget, & Autentikasi
+
+- **Tanpa PIN Teks Polos**: PIN di-hash menggunakan `PBKDF2-HMAC-SHA256` (100.000 iterasi) dengan salt acak 16-byte per pengguna.
+- **Batas Percobaan & Cooldown**: Setelah 5 kali kegagalan verifikasi PIN, aplikasi memberlakukan jeda kunci bertingkat (`30 detik`, `60 detik`, dst. hingga `300 detik`).
+- **Android Keystore & Biometrik**: Pada proyek Android native (`SecurityManagers.kt`), hash PIN dan metadata disimpan di `EncryptedSharedPreferences` yang dilindungi Android Keystore `MasterKey` (AES-256-GCM), serta mendukung `BiometricPrompt`.
+- **Privasi Layar Android, Widget M22 & Notifikasi M23**:
+  - `MainActivity` mengaktifkan `WindowManager.LayoutParams.FLAG_SECURE` untuk mencegah tangkapan layar pada aplikasi.
+  - Jetpack Glance Widgets A–E (`FinoraGlanceWidgets.kt`) serta simulator web mematuhi pengaturan `hideAmounts` dan `pinEnabled` (menyamarkan nominal saat terkunci atau mode privasi aktif).
+  - `NotificationActionReceiver` dideklarasikan dengan `android:exported="false"`, `PendingIntent.FLAG_IMMUTABLE`, dan validasi payload eksplisit agar aplikasi eksternal tidak dapat memalsukan aksi pembayaran.
+
+## 2. Keamanan Impor CSV / XLSX & Cadangan
+
+- **Sanitasi Formula Impor (M10)**: Pembaca CSV maupun OpenXML XLSX offline (`parseXlsxWorkbook` / `XlsxImporter.kt`) membersihkan karakter awalan berisiko injeksi formula (`=`, `+`, `-`, `@`, `\t`, `\r`) pada sel deskripsi dan catatan sebelum pratinjau/impor, serta membatasi jumlah baris maksimum (`25.000` baris/lembar) dan memvalidasi arsip ZIP secara aman.
+- **Cadangan Terenkripsi (`.finora.json`)**: Menggunakan kata sandi terpisah dari PIN aplikasi dengan derivasi kunci `PBKDF2-HMAC-SHA256` (120.000 iterasi) dan enkripsi terautentikasi `AES-256-GCM` plus checksum integritas `SHA-256`.
+- **Validasi Pra-Restore**: Berkas cadangan didekripsi, diverifikasi checksum `SHA-256`, versi skema (`v2` dan `v3`), dan audit konsistensi buku besar *sebelum* mengganti basis data aktif.
+- **Kejujuran Status Enkripsi Database**:
+  - Pada pratinjau web, penyimpanan IndexedDB menggunakan isolasi *origin* browser (tidak dienkripsi di level IndexedDB), sementara berkas ekspor cadangan terenkripsi memakai WebCrypto `AES-256-GCM` yang diuji oleh suite Vitest.
+  - Pada Android native, `EncryptedSharedPreferences` melindungi kredensial PIN; enkripsi SQLite tingkat berkas penuh memerlukan integrasi dan pengujian dependensi natif saat build Gradle lokal sehingga tidak diklaim aktif sebelum terverifikasi di runtime Android.
+
+## 3. Nol Transmisi Eksternal
+
+- `AndroidManifest.xml` tidak mendeklarasikan izin `INTERNET`.
+- Tidak ada analitik eksternal, telemetri, SDK iklan, atau sinkronisasi cloud otomatis.
+- Pencatatan audit internal tidak menyimpan PIN atau kata sandi cadangan.

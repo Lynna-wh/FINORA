@@ -1,0 +1,3 @@
+-keep class com.finora.finance.domain.model.** { *; }
+-keep class com.finora.finance.security.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod

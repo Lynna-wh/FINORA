@@ -1,0 +1,6 @@
+{
+  "name": "FINORA",
+  "description": "FINORA — Aplikasi manajemen keuangan pribadi offline-first berbahasa Indonesia dengan buku besar double-entry, anggaran visual, tabungan, utang-piutang, laporan PDF/CSV/XLSX, dan proyek native Android Kotlin/Jetpack Compose.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

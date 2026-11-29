@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">FINORA</string>
+    <string name="app_slogan">Understand Your Money. Control Your Spending. Build Your Future.</string>
+    <string name="widget_balance_desc">FINORA: Ringkasan Saldo Tersedia &amp; Kekayaan Bersih</string>
+    <string name="widget_budget_desc">FINORA: Progres Anggaran Bulanan</string>
+    <string name="widget_quick_actions_desc">FINORA: Pintasan Catat Pengeluaran, Pemasukan, dan Transfer</string>
+    <string name="widget_upcoming_bills_desc">FINORA: Daftar Tagihan &amp; Langganan Jatuh Tempo</string>
+    <string name="widget_snapshot_desc">FINORA: Ringkasan Arus Kas, Saldo &amp; Utang</string>
+</resources>

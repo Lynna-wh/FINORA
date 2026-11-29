@@ -1,0 +1,135 @@
+package com.finora.finance
+
+import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.finora.finance.data.local.FinoraDatabase
+import com.finora.finance.data.local.SubscriptionBillEntity
+import com.finora.finance.data.local.TransactionEntity
+import com.finora.finance.data.repository.FinoraRepository
+import com.finora.finance.domain.model.*
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class FinoraDatabaseTest {
+    private lateinit var db: FinoraDatabase
+    private lateinit var repo: FinoraRepository
+
+    @Before
+    fun setup() {
+        db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            FinoraDatabase::class.java
+        ).allowMainThreadQueries().build()
+        repo = FinoraRepository(db)
+    }
+
+    @After
+    fun teardown() {
+        db.close()
+    }
+
+    @Test
+    fun testAtomicEditReversalRefundAndZeroOrphanDelete() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 5_000_000L)
+        val now = System.currentTimeMillis()
+        val tx = TransactionEntity(
+            id = "tx-100",
+            type = TransactionType.EXPENSE,
+            status = TransactionStatus.POSTED,
+            amount = 200_000L,
+            accountId = acc.id,
+            categoryId = "cat-exp-food",
+            description = "Makan Siang",
+            dateMillis = now,
+            postingKey = "pk-100",
+            createdAt = now,
+            updatedAt = now
+        )
+        repo.recordTransaction(tx)
+        repo.editTransaction(tx.copy(amount = 350_000L))
+        repo.recordRefund(parentTransactionId = "tx-100", amount = 100_000L, accountId = acc.id)
+
+        val reportAfterRefund = repo.runIntegrityAndReconciliation()
+        assertTrue(reportAfterRefund.isHealthy)
+        assertEquals(4_750_000L, db.dao().getAllAccounts().first().cachedBalance)
+
+        repo.deleteTransaction("tx-100")
+        assertTrue(db.dao().getAllLedgerEntries().none { it.transactionId == "tx-100" })
+    }
+
+    @Test
+    fun testSubscriptionIdempotencyAndPriceHistory() = runBlocking {
+        val acc = repo.createAccount("Mandiri", AccountType.BANK, 2_000_000L)
+        val now = System.currentTimeMillis()
+        val sub = SubscriptionBillEntity(
+            id = "sub-1",
+            name = "Listrik PLN",
+            kind = SubscriptionKind.UTILITY,
+            amount = 450_000L,
+            cycle = SubscriptionCycle.MONTHLY,
+            accountId = acc.id,
+            nextDueMillis = now + 86_400_000L,
+            createdAt = now,
+            updatedAt = now
+        )
+        repo.createSubscriptionBill(sub)
+        repo.updateSubscriptionAmount(sub.id, 500_000L, "Kenaikan pemakaian")
+        val paidTx = repo.markSubscriptionPaid(sub.id, fromNotificationAction = true)
+        assertEquals(500_000L, paidTx.amount)
+        assertEquals(1_500_000L, db.dao().getAllAccounts().first().cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testMigration2To3PreservesExistingRowsAndCreatesNewTables() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "finora_migration_test_v2_v3"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `accounts` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `transactions` (`id` TEXT NOT NULL, `accountId` TEXT NOT NULL, `amount` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `debts` (`id` TEXT NOT NULL, `principalAmount` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE IF NOT EXISTS `app_settings` (`id` TEXT NOT NULL, `schemaVersion` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("INSERT INTO `accounts` VALUES ('acc-1', 'BCA Asli')")
+                        db.execSQL("INSERT INTO `transactions` VALUES ('tx-1', 'acc-1', 150000)")
+                        db.execSQL("INSERT INTO `debts` VALUES ('d-1', 500000)")
+                        db.execSQL("INSERT INTO `app_settings` VALUES ('singleton', 2)")
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val migratedDb = helper.writableDatabase
+        FinoraDatabase.MIGRATION_2_3.migrate(migratedDb)
+
+        migratedDb.query("SELECT COUNT(*) FROM `accounts` WHERE `id` = 'acc-1'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(1, it.getInt(0))
+        }
+        migratedDb.query("SELECT `schemaVersion` FROM `app_settings` WHERE `id` = 'singleton'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(3, it.getInt(0))
+        }
+        migratedDb.query("SELECT name FROM sqlite_master WHERE type='table' AND name='subscriptions'").use {
+            assertTrue(it.moveToFirst())
+        }
+        migratedDb.close()
+        context.deleteDatabase(dbName)
+    }
+}
