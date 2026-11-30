@@ -389,6 +389,36 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
 1. **Langsung Jalankan Cloud Build APK Pertama (Tanpa Menunggu Sinkronisasi Kode):** Buka `https://github.com/Lynna-wh/FINORA/actions` -> pilih **FINORA Android Build & Test** -> klik **Run workflow** (`branch: main`, `run_instrumentation: false`).
 2. *(Opsional setelah APK diverifikasi)* Sinkronkan pembaruan bagian audit di `FINORA_WALKTHROUGH.md` ke `origin/main` jika ingin catatan audit ini tersimpan di GitHub.
 
+---
 
+# FINORA v1.1 — PHASE 2 TARGETED ANDROID SDK WORKFLOW FIX
 
-
+- **Failed Workflow Run ID & Job ID:**
+  - Run ID: `46448722134` (`https://github.com/Lynna-wh/FINORA/actions/runs/46448722134`)
+  - Job ID: `141962384216` (`Build Debug APK & JVM Unit Tests`, `head_sha`: `25e62045fc9edaf9356acbc7a6ece15857821795`, `conclusion`: `failure`)
+  - Failed Step: Step 4 `Set up Android SDK` (Steps 5–12 dibatalkan/`skipped`).
+- **Verified Root Cause:**
+  - Action `android-actions/setup-android@v3` memiliki input bawaan `packages: tools platform-tools`.
+  - Paket SDK warisan `tools` sudah tidak tersedia di repositori Android SDK saat ini, sehingga `sdkmanager` melaporkan `Warning: Failed to find package 'tools'` dan menghentikan step dengan kode keluar `1`.
+- **Exact Workflow Correction Applied (`.github/workflows/android-build.yml`):**
+  - Menambahkan input eksplisit `packages: platform-tools` **hanya** pada step `Set up Android SDK` di job `build-and-unit-test` (baris 37–38):
+    ```yaml
+          - name: Set up Android SDK
+            uses: android-actions/setup-android@v3
+            with:
+              packages: platform-tools
+    ```
+  - Step `Install Android SDK Platform 35 & Build Tools 35.0.0` (`platforms;android-35`, `build-tools;35.0.0`, `platform-tools`), `inputs.run_instrumentation` (default `false`), upload artefak `FINORA-v1.1-debug-apk`, versi JDK 17, Gradle 8.9, serta `compileSdk`/`targetSdk` 35 dipertahankan utuh.
+  - Catatan kesadaran: job `instrumentation-emulator` (yang hanya berjalan jika `inputs.run_instrumentation == true`, default `false`) juga memakai `android-actions/setup-android@v3` tanpa `packages: platform-tools` dan sengaja dibiarkan tidak berubah sesuai batas modifikasi tunggal pada step `build-and-unit-test`.
+- **Changed Files List (vs. Remote HEAD `25e6204`):**
+  1. `.github/workflows/android-build.yml` (`+2` baris)
+  2. `FINORA_WALKTHROUGH.md` (penambahan bagian dokumentasi ini)
+- **YAML Validation Result:**
+  - Tervalidasi secara deterministik pada berkas lokal `/.github/workflows/android-build.yml` (`191` baris, 0 karakter tab, indentasi 2-spasi valid di seluruh blok, blok skalar `|` dan batas heredoc `EOF` sejajar tepat di kolom konten step, serta keberadaan `packages: platform-tools`, `"platforms;android-35" "build-tools;35.0.0" "platform-tools"`, `default: false`, dan `FINORA-v1.1-debug-apk` terkonfirmasi). Catatan: modul Python `PyYAML` tidak terpasang di sandbox ini sehingga validasi dilakukan lewat inspeksi struktur deterministik, bukan `yaml.safe_load`.
+- **Application Source Change Confirmation:**
+  - **Nihil (0 berkas kode aplikasi/Kotlin/Gradle/Resource/Tes diubah).** Perbandingan SHA-1 Git blob terhadap seluruh `91` berkas pada tree remote `25e6204` memastikan `89/91` berkas (seluruh `android/**`, `src/**`, konfigurasi Gradle, dan test) identik byte-per-byte.
+- **Git Approval Status:**
+  - **NOT COMMITTED / NOT PUSHED** (belum ada commit, push, merge, atau pemindahan riwayat Git; selain itu kontainer sandbox tidak memiliki `.git/` lokal maupun kredensial tulis GitHub, dan menunggu persetujuan eksplisit pengguna).
+- **Next Action Required:**
+  1. Tinjau dan setujui diff `.github/workflows/android-build.yml` (serta `FINORA_WALKTHROUGH.md`), lalu sinkronkan/push ke branch `main` di `https://github.com/Lynna-wh/FINORA`.
+  2. Setelah commit berada di `origin/main`, jalankan ulang workflow **FINORA Android Build & Test** (`.github/workflows/android-build.yml`) dengan `run_instrumentation: false` untuk menghasilkan Debug APK (`FINORA-v1.1-debug-apk`).
