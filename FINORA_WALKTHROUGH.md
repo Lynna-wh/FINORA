@@ -345,5 +345,50 @@ Setelah selesai di Windows, periksa laporan di `android\validation-logs\<timesta
 2. Sinkronkan & push ke `https://github.com/Lynna-wh/FINORA` cabang `main` (menggunakan otentikasi GitHub Anda karena sandbox ini tidak memiliki token tulis GitHub; perhatikan penyatuan riwayat awal `99b25b9` bila ingin mempertahankan histori GitHub awal tanpa force-push).
 3. Buka tab **Actions -> FINORA Android Build & Test -> Run workflow** (`workflow_dispatch`) untuk membangun dan mengunduh artefak **`FINORA-v1.1-debug-apk`**.
 
+---
+
+# FINORA — GITHUB SYNCHRONIZATION SAFETY AUDIT
+
+**Tanggal Audit:** `2026-11-30T12:04Z` (`2026-11-30T04:04 PST`)  
+**Metode:** Inspeksi *read-only* sistem berkas `/app/applet` + API GitHub `https://api.github.com/repos/Lynna-wh/FINORA` (tanpa commit, push, merge, reset, atau rewrite history).
+
+## 1. Status Git Lokal & Jarak Jauh Terverifikasi
+- **Workspace Lokal (`/app/applet`):** Direktori `.git/` **tidak ditemukan** (`fatal: not a git repository`) akibat rehidrasi kontainer antara `2026-11-29` dan `2026-11-30`; tidak ada branch lokal maupun HEAD `458d434` yang tersisa di kontainer saat ini, meskipun seluruh `91` berkas proyek tersimpan utuh di disk.
+- **Repositori GitHub Jarak Jauh (`https://github.com/Lynna-wh/FINORA`, branch `main`):**
+  - `ce4d9f1` (`2026-11-29T12:39:32Z`, `Rens`): `Initial commit` (`README.md`)
+  - `99b25b9` (`2026-11-29T12:40:00Z`, `Rens`): `feat: initialize FINORA project structure` (`84` berkas baseline `458d434`)
+  - **`e65ebf2` (`2026-11-30T12:02:21Z`, `Rens`): `build: update Gradle wrapper and add DocumentFile`** (parent `99b25b9`, mencakup seluruh `19` berkas perubahan Phase 1 + Phase 2 termasuk `.github/workflows/android-build.yml`, `gradle-wrapper.jar`, tes, & perbaikan kode)
+- **Hubungan Riwayat & Perbandingan Tree (`e65ebf2` vs `/app/applet` sebelum penulisan bagian audit ini):**
+  - `Remote-only files`: **`0`** (`[]`)
+  - `Local-only files`: **`0`** (`[]`)
+  - `Identical SHA-1 Git blobs`: **`91 / 91`** (`0` perbedaan isi sebelum penambahan bagian audit ini; tidak ada konflik file sama sekali).
+- **Status GitHub Actions Jarak Jauh:** Workflow `FINORA Android Build & Test` (`.github/workflows/android-build.yml`, ID `435618583`) sudah berstatus **`active`** di GitHub sejak `2026-11-30T12:02:22Z`, dengan **`0` workflow run** terekam (`workflow_runs: []`).
+
+## 2. Audit Inventaris Perubahan (Fakta: `19` Berkas, Bukan `18`)
+Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??` — di commit jarak jauh `e65ebf2`, seluruh **19 berkas** sudah ter-commit dengan **0 rahasia/kredensial/PII** dan **0 artefak temp/build tidak perlu**:
+- **Phase 1 Work (`16` berkas):** `android/gradlew`, `android/gradlew.bat`, `android/gradle/wrapper/gradle-wrapper.jar` (biner JAR wrapper resmi `43.504` byte), `android/gradle/wrapper/gradle-wrapper.properties`, `android/gradle/libs.versions.toml`, `android/app/build.gradle.kts`, `SecurityManagers.kt`, `FinoraGlanceWidgets.kt`, `NotificationActionReceiver.kt`, `src/io/androidZipExporter.ts`, `FinancialEngineTest.kt`, `PlanningAndSecurityUnitTest.kt`, `FinoraDatabaseTest.kt`, `FinoraComposeUiTest.kt`, `FinoraWidgetAndNotificationTest.kt`, `FinoraAndroidPerformanceTest.kt`.
+- **Phase 2 Changes (`1` berkas):** `android/validate-windows.ps1`.
+- **New GitHub Actions Workflow (`1` berkas):** `.github/workflows/android-build.yml`.
+- **Documentation (`1` berkas):** `FINORA_WALKTHROUGH.md`.
+
+## 3. Validasi Kesiapan `.github/workflows/android-build.yml`
+- **Terdaftar & Valid di GitHub:** Terindeks aktif (ID `435618583`), trigger `workflow_dispatch` (`run_instrumentation` default `false`), `permissions: contents: read`, JDK `17` Temurin, `android-actions/setup-android@v3`, `platforms;android-35` + `build-tools;35.0.0` + `platform-tools`, verifikasi SHA-256 `gradle-wrapper.jar`, `--version`, `projects`, `assembleDebug`, `testDebugUnitTest`, inspeksi `aapt2`, dan upload artefak `FINORA-v1.1-debug-apk`.
+- **Risiko Run Pertama yang Diidentifikasi:**
+  1. `android/build.gradle.kts` belum mendeklarasikan `alias(libs.plugins.kotlin.serialization) apply false` meski `android/app/build.gradle.kts` menerapkannya (umumnya tetap terselesaikan di project single-module, namun baru terbukti saat run pertama `projects`/`assembleDebug`).
+  2. Jika `run_instrumentation=true` diaktifkan, `FinoraAndroidPerformanceTest` menyisipkan `61.000` baris Room berurutan (`1k + 10k + 50k`) di emulator API 35, berisiko mendekati `timeout-minutes: 30` (run default `run_instrumentation=false` **aman** karena tidak menjalankan emulator).
+  3. Kode test/utama Kotlin yang ditambahkan di Phase 1 (`PlanningAndSecurityUnitTest.kt`, `FinoraWidgetAndNotificationTest.kt`, dll.) belum pernah dikompilasi oleh Gradle/Kotlin, sehingga masih dapat memunculkan error kompilasi ringan pada run CI perdana.
+
+## 4. Evaluasi Opsi & Strategi Sinkronisasi yang Direkomendasikan
+- **Option A (Merge unrelated histories ke `main` lokal):** Tidak relevan lagi karena `.git/` lokal sudah hilang dan remote `main` (`e65ebf2`) sudah berisi 100% berkas lokal secara identik.
+- **Option B (Integration branch terpisah):** Overhead tidak perlu karena tidak ada perbedaan kode antara workspace dan `e65ebf2` (kecuali tambahan dokumentasi audit ini).
+- **Option C (Direkomendasikan — Remote `e65ebf2` Sudah Tersinkron; Trigger Langsung + Opsional Sinkron Dokumen):**
+  - Karena `e65ebf2` di GitHub sudah identik (`91/91` berkas) dan `.github/workflows/android-build.yml` sudah `active`, **tidak ada pemblokiran Git sinkronisasi untuk membangun APK pertama di GitHub Actions saat ini**.
+  - Jika suatu saat ingin memulihkan `.git/` lokal tanpa kehilangan riwayat, cukup lakukan `git clone` dari `https://github.com/Lynna-wh/FINORA.git` (atau `git init` + `git fetch` lalu checkout commit yang sudah ada) setelah menyetujui pembaruan dokumen `FINORA_WALKTHROUGH.md`.
+
+## 5. Langkah Berikutnya
+1. **Langsung Jalankan Cloud Build APK Pertama (Tanpa Menunggu Sinkronisasi Kode):** Buka `https://github.com/Lynna-wh/FINORA/actions` -> pilih **FINORA Android Build & Test** -> klik **Run workflow** (`branch: main`, `run_instrumentation: false`).
+2. *(Opsional setelah APK diverifikasi)* Sinkronkan pembaruan bagian audit di `FINORA_WALKTHROUGH.md` ke `origin/main` jika ingin catatan audit ini tersimpan di GitHub.
+
+
 
 
