@@ -502,3 +502,384 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
 - **Status Gate & Langkah Selanjutnya:**
   - **Git Status:** `NOT COMMITTED / NOT PUSHED` (menunggu tinjauan independen dan persetujuan eksplisit pengguna).
   - **Langkah Selanjutnya:** Setelah disetujui dan di-push ke `origin/main`, jalankan kembali workflow **FINORA Android Build & Test** (`run_instrumentation: false`) untuk memverifikasi `PlanningAndSecurityUnitTest.verifyBackupCryptoManagerV3EncryptedAndV2Compatibility` dan seluruh `:app:testDebugUnitTest` lulus pada JDK 17.
+
+---
+
+# FINORA v1.1 — COMPREHENSIVE 23-MODULE FUNCTIONAL, UI/UX, VISUAL & ANDROID VALIDATION AUDIT
+
+**Tanggal Audit:** `2026-11-30T17:59Z` (`2026-11-30T09:59 PST`)  
+**Scope:** Audit menyeluruh *read-only* terhadap kode sumber native Android (`android/`), pembandingan arsitektur dengan spesifikasi & referensi Web (`src/`), bukti eksekusi CI GitHub Actions (`144d974`), serta 4 temuan pengujian awal di perangkat fisik Android.  
+**Status Modifikasi Kode Aplikasi:** **TIDAK ADA** (`0` berkas `.kt`, `.kts`, `.xml`, `.toml`, maupun workflow diubah selama audit ini; belum ada commit atau push).
+
+---
+
+## 1. Klasifikasi Bukti & Kejujuran Validasi
+
+| Kategori Bukti | Sumber & Kondisi Aktual |
+| :--- | :--- |
+| **Fakta Terverifikasi (CI GitHub Actions)** | Remote `Lynna-wh/FINORA` (`main`, HEAD `144d9747de6d1767bd79b18bd659b85a666772e3`) Run **`46475179501`** (Job `142047305350`): `verify wrapper`, `projects`, `assembleDebug`, `testDebugUnitTest` (**11/11** JVM unit test), `aapt2` metadata (`com.finora.finance`, `versionCode=2`, `versionName=1.1.0`), dan unggahan artefak `FINORA-v1.1-debug-apk` (`20.502.475` byte) berstatus **`success`**. Job `instrumentation-emulator` (`142050476663`) berstatus **`skipped`** (`run_instrumentation=false`). |
+| **Hasil Uji Perangkat Fisik (Laporan Penguji)** | APK debug berhasil terinstal dan berjalan di 1 perangkat fisik Android, namun pengujian manual langsung menemukan 4 cacat: (1) tombol tambah dompet tidak membuka formulir, (2) penekanan tombol melompat/menggeser layar ke atas, (3) bilah navigasi bawah tumpang tindih/menyatu dengan navigasi sistem Android, dan (4) tangkapan layar & perekaman layar diblokir. (Model perangkat, versi Android OS, mode navigasi 3-tombol vs gestur, dan resolusi perangkat fisik belum tercatat spesifik.) |
+| **Observasi Kode Sumber (`android/`)** | Seluruh `27` berkas di `android/app/src/` dan berkas konfigurasi Gradle telah diinspeksi penuh baris demi baris. Temuan menunjukkan bahwa proyek Android native saat ini berisi lapisan *domain/engine*, *Room v3*, *repository parsial*, *exporter*, *5 widget Glance*, *BroadcastReceiver*, dan *Worker*, **sedangkan lapisan UI Jetpack Compose di `MainActivity.kt` baru berupa kerangka awal 6 rute** (sebagian besar modul `M01–M21` belum memiliki layar atau alur CRUD interaktif di APK). |
+| **Hasil Tes Otomatis (`test` vs `androidTest`)** | - **JVM Unit Test (`test/`):** `11` kasus (`FinancialEngineTest`: `5`, `PlanningAndSecurityUnitTest`: `6`) **LULUS** di CI Run `46475179501`.<br>- **Instrumentation Test (`androidTest/`):** `11` kasus (`FinoraDatabaseTest`: `5`, `FinoraComposeUiTest`: `2`, `FinoraWidgetAndNotificationTest`: `3`, `FinoraAndroidPerformanceTest`: `1`) berstatus **NOT RUN** (belum dieksekusi di emulator maupun perangkat fisik). |
+| **Asumsi yang Belum Teruji** | Rendering piksel 5 Glance Widget di launcher Android nyata, pengetukan tombol aksi notifikasi di OS Android 8–15, runtime permission `POST_NOTIFICATIONS` Android 13+, `BiometricPrompt` perangkat keras, `EncryptedSharedPreferences`, SAF folder/file picker, perilaku lintas ukuran layar/densitas/orientasi, serta build rilis `assembleRelease` (R8/ProGuard). |
+
+---
+
+## 2. Matriks Status Lengkap 23 Modul (`M01–M23`) pada APK Android Native
+
+*Status menggunakan tepat enam kategori baku: `VERIFIED`, `PARTIALLY VERIFIED`, `BUG FOUND`, `NOT IMPLEMENTED`, `NOT TESTED`, `BLOCKED`.*
+
+| Kode | Modul | Status | Lapisan Kode Terinspeksi | Bukti Eksekusi / Cacat Terkonfirmasi |
+| :--- | :--- | :--- | :--- | :--- |
+| **M01** | Dashboard | `BUG FOUND` | `MainActivity.kt:106-133`, `Components.kt:55-111` | Hanya menampilkan `BalanceCard` dan 10 transaksi mentah. Tidak ada ringkasan pemasukan/pengeluaran, pemilih periode, grafik, kartu modul M16–M21, CTA muat demo, `key`/`rememberLazyListState` pada `LazyColumn`, tombol dompet di `BalanceCard`, serta terganggu tumpang tindih navigasi sistem (`BUG-002`, `BUG-005`, `BUG-011`). |
+| **M02** | Transaction Management | `BUG FOUND` | `FinancialEngine.kt`, `FinoraRepository.kt`, `MainActivity.kt:97,134-143` | Engine double-entry & refund lulus JVM test (`FinancialEngineTest`), tetapi layar Compose `"transactions"` tidak memiliki daftar transaksi, formulir tambah/edit/hapus/transfer/refund, maupun filter; tombol `Catat Cepat` mendorong rute duplikat tanpa `launchSingleTop`; `editTransaction` berisiko tabrakan PK timestamp; `recordTransaction` tidak menegakkan `allowOverdraft`/`isActive`; hapus parent `EXPENSE` meninggalkan `REFUND` yatim (`BUG-001`, `BUG-005`, `BUG-007`). |
+| **M03** | Accounts & Wallets | `BUG FOUND` | `MainActivity.kt:61-65,137-141`, `FinoraRepository.kt:25-64` | Tombol `"Buat Akun Dompet Utama"` langsung menyisipkan akun `"Dompet Utama"` bersaldo `0L` tanpa dialog/formulir, lalu tombol menghilang dan layar kembali ke judul atas. Tidak ada rute/layar `"accounts"`, daftar dompet, edit/arsip, pengaturan overdraft, atau rekonsiliasi saldo (`BUG-001`, `BUG-005`). |
+| **M04** | Categories | `NOT IMPLEMENTED` | `Entities.kt:28-39`, `FinoraDatabase.kt:23-27` | Hanya tersedia `CategoryEntity` & DAO `observeCategories`/`insertCategories`. Belum ada seeder kategori default Indonesia di `FinoraDatabase`, belum ada metode repository/ViewModel, dan belum ada UI Compose CRUD/arsip (`BUG-005`, `BUG-008`). |
+| **M05** | Budget Management | `BUG FOUND` | `Entities.kt:105-133`, `Components.kt:117-186`, `MainActivity.kt:144-149` | Layar `"budget"` memanggil `BudgetGauge(totalSpent = 0L, monthlyLimit = 0L, segments = emptyList())` secara *hardcoded*, mengabaikan tabel `budgets` dan transaksi di Room; tidak ada formulir tambah/edit/hapus anggaran maupun daftar progres kategori (`BUG-005`, `BUG-011`). |
+| **M06** | Savings Goals | `NOT IMPLEMENTED` | `Entities.kt:135-171`, `FinancialEngine.kt:93-96`, `MainActivity.kt:49` | Entitas, aturan ledger `SAVINGS_ALLOCATION`/`SAVINGS_TRANSFER`, dan `vm.savingsGoals` tersedia, tetapi metode `FinoraRepository` untuk buat/setor/tarik target tabungan dan seluruh layar Compose tidak ada (`BUG-005`). |
+| **M07** | Debt & Receivables | `NOT IMPLEMENTED` | `Entities.kt:173-212`, `FinancialEngine.kt:77-92` | Logika ledger utang/piutang (pemisahan pokok vs bunga) lulus JVM unit test (`FinancialEngineTest`), namun belum ada metode `FinoraRepository` (`recordDebtPayment`) dan belum ada UI/rute Compose; `runReconciliationAudit` juga tidak memverifikasi `DebtEntity` terhadap ledger (`BUG-005`, `BUG-015`). |
+| **M08** | Analytics & Financial Insights | `NOT IMPLEMENTED` | `Models.kt:79-86` | Hanya terdapat model `CategoryBreakdownItem`. Belum ada kalkulator tren 6 bulan, agregasi kategori, atau generator insight di Kotlin, dan belum ada UI Compose (`BUG-005`). |
+| **M09** | Reports | `BUG FOUND` | `MainActivity.kt:150-154`, `DocumentExporters.kt:18-55` | Rute `"reports"` hanya menampilkan teks `"Laporan Keuangan"`. `PdfReportGenerator` baru menggambar 8 baris statis tanpa tabel rincian kategori/transaksi atau multi-halaman, dan belum dihubungkan ke pemilih periode maupun SAF (`BUG-005`). |
+| **M10** | Import & Export | `BUG FOUND` | `DocumentExporters.kt:57-256` | `CsvExporterImporter`, `XlsxExporter`, dan `XlsxImporter` ada (`CsvExporterImporter` diuji JVM; `FinoraDatabaseTest` XLSX `NOT RUN`). Terdapat cacat formula-injection tidak disanitasi saat **ekspor** CSV, hilang BOM UTF-8, `>` belum di-escape di `XlsxExporter`, dan belum ada pemetaan baris impor ke `TransactionEntity` maupun UI SAF (`BUG-005`, `BUG-014`). |
+| **M11** | Backup & Restore | `BUG FOUND` | `SecurityManagers.kt:136-215`, `FinoraWorkers.kt:113-160` | `BackupCryptoManager` V3/V2 (`encodeDefaults = true`) lulus JVM unit test (`PlanningAndSecurityUnitTest`), namun tidak ada model serialisasi snapshot database lengkap, tidak ada UI backup/restore, dan `ScheduledBackupWorker` menulis dummy JSON `{"accounts":N,"transactions":M}` tanpa enkripsi serta akan crash tanpa `WorkerFactory` (`BUG-005`, `BUG-006`). |
+| **M12** | Security & Privacy | `BUG FOUND` | `MainActivity.kt:71,89`, `SecurityManagers.kt:29-134`, `Entities.kt:271-274` | `FLAG_SECURE` di-hardcode di `MainActivity` tanpa membaca `AppSettingsEntity.screenshotPrivacyEnabled`; `PinSecurityManager` & `BiometricAuthHelper` tidak pernah dipanggil saat startup/background lock, sehingga aplikasi terbuka tanpa otentikasi PIN/biometrik dan deep link widget/notifikasi melewati kunci (`BUG-003`, `BUG-004`). |
+| **M13** | Notifications & Reminders | `BUG FOUND` | `FinoraWorkers.kt:22-107`, `AndroidManifest.xml:5` | `RecurringAndReminderWorker.doWork()` hanya membuat channel `finora_reminders` lalu langsung sukses tanpa mengecek `reminders`/`subscriptions` dan tanpa mengirim notifikasi; `WorkManager` tidak pernah dijadwalkan; izin runtime `POST_NOTIFICATIONS` (API 33+) tidak pernah diminta; tidak ada UI pengingat (`BUG-005`, `BUG-009`). |
+| **M14** | Global Search | `NOT IMPLEMENTED` | — | Belum ada fungsi pencarian lintas modul di Kotlin maupun dialog/layar Compose pencarian global (`BUG-005`). |
+| **M15** | Settings & Preferences | `BUG FOUND` | `MainActivity.kt:74,155-159`, `Theme.kt`, `Entities.kt:262-280` | Rute `"settings"` hanya judul kosong; `MainActivity` mengunci `darkTheme = true` sehingga `FinoraLightScheme` tidak terjangkau; `AppSettingsEntity` tidak pernah di-seed di Room saat instalasi baru (`BUG-004`, `BUG-005`, `BUG-008`, `BUG-011`). |
+| **M16** | Subscription & Bill Manager | `BUG FOUND` | `PlanningEngine.kt:21-77`, `FinoraRepository.kt:215-327`, `MainActivity.kt:160-164` | Logika `PlanningEngine` lulus JVM test (`PlanningAndSecurityUnitTest`), namun rute `"subscriptions"` hanya teks judul kosong; `markSubscriptionPaid` tidak menandai `net_worth_snapshots` menjadi *stale* dan tidak memeriksa `sub.isActive` atau `allowOverdraft` (`BUG-005`, `BUG-007`). |
+| **M17** | Financial Calendar | `NOT IMPLEMENTED` | `Entities.kt:356-367`, `FinoraDatabase.kt:141-145` | Baru tersedia `CalendarCustomEventEntity` & DAO; belum ada agregator kalender 6-sumber di Kotlin, metode repository, maupun UI Compose kalender (`BUG-005`). |
+| **M18** | Emergency Fund Planner | `NOT IMPLEMENTED` | `Entities.kt:369-377`, `PlanningEngine.kt:79-135` | `computeEmergencyFundStatus` lulus JVM unit test (`PlanningAndSecurityUnitTest`), tetapi belum ada seeding `EmergencyFundConfigEntity`, metode repository, atau layar Compose (`BUG-005`). |
+| **M19** | Cash Flow Forecast | `BUG FOUND` | `PlanningEngine.kt:137-229` | Lulus tes dasar JVM (`PlanningAndSecurityUnitTest`), tetapi memiliki cacat logika pada proyeksi jangka menengah/panjang: melewati tagihan jatuh tempo hari ini (`day 0`) dan tagihan *overdue*, hanya memproyeksikan 1 kali kejadian `RecurringTransactionEntity`, dan mengabaikan jadwal cicilan `DebtEntity`; UI Compose juga belum ada (`BUG-005`, `BUG-012`). |
+| **M20** | Net Worth History | `NOT IMPLEMENTED` | `Entities.kt:379-392`, `FinoraRepository.kt:329-351` | Entitas snapshot & `captureNetWorthSnapshot` ada (namun `markSubscriptionPaid` tidak menandai *stale*), belum ada rekonstruksi seri historis maupun UI grafik Compose (`BUG-005`, `BUG-007`). |
+| **M21** | Debt Payoff Planner | `NOT IMPLEMENTED` | `PlanningEngine.kt:231-325` | `simulateDebtPayoffPlan` (`SNOWBALL`/`AVALANCHE`/`CUSTOM`) lulus JVM unit test (`PlanningAndSecurityUnitTest`), tetapi belum ada UI/rute Compose atau halaman interaktif di APK (`BUG-005`). |
+| **M22** | Android Home Screen Widgets | `BUG FOUND` | `FinoraGlanceWidgets.kt`, `MainActivity.kt:72`, `res/xml/widget_*_info.xml` | 5 Glance Widget & XML terdaftar, tetapi `FinoraRepository` tidak pernah memicu `FinoraWidgetUpdater.updateAllWidgets`, `AppSettingsEntity` yang kosong membuat widget selalu menampilkan masker `Rp••••••`, `MainActivity` mengabaikan `EXTRA_QUICK_TX_TYPE` & tidak meng-override `onNewIntent`, serta `FinoraWidgetAndNotificationTest` & uji launcher fisik `NOT RUN` (`BUG-008`, `BUG-010`). |
+| **M23** | Notification Actions | `BUG FOUND` | `NotificationActionReceiver.kt`, `FinoraWorkers.kt:59-105` | Receiver (`exported="false"`) & fungsi `executeNotificationAction` sudah disiapkan, tetapi tidak ada kode runtime yang memanggil `showBillNotificationWithActions`, `ACTION_RECORD_PAYMENT` mengarahkan ke `"transactions"` tanpa membawa ID utang/tagihan maupun gerbang PIN, dan `FinoraWidgetAndNotificationTest` masih `NOT RUN` (`BUG-009`). |
+
+**Ringkasan Hitungan Status Matriks (`M01–M23`):**
+- `BUG FOUND`: **14 modul** (`M01, M02, M03, M05, M09, M10, M11, M12, M13, M15, M16, M19, M22, M23`)
+- `NOT IMPLEMENTED`: **9 modul** (`M04, M06, M07, M08, M14, M17, M18, M20, M21`)
+- `VERIFIED`: **0 modul** | `PARTIALLY VERIFIED`: **0 modul** | `NOT TESTED`: **0 modul** | `BLOCKED`: **0 modul**
+- **Total Terhitung:** `14 + 9 + 0 + 0 + 0 + 0 = 23 modul` (`M01–M23`, lengkap tanpa duplikasi atau pengurangan).
+
+---
+
+## 3. Daftar Bug Terinci (`BUG-001` – `BUG-015`)
+
+### `BUG-001` — Tombol Tambah Dompet Tidak Membuka Formulir & Layar Melompat ke Atas
+- **Affected Module:** M03 (Accounts & Wallets), M02 (Transaction Management)
+- **Severity:** **Critical**
+- **Root Cause:**
+  1. Pada rute `"transactions"`, `MainActivity.kt:137-141` hanya merender tombol bersyarat `if (accounts.isEmpty())` dengan handler `vm.createSampleAccount("Dompet Utama", 0L)` — tidak memanggil dialog/bottom sheet input akun apa pun.
+  2. Begitu akun tersimpan di Room, `accounts.isEmpty()` berubah menjadi `false`, tombol langsung hilang dari komposisi (`Column` menyusut hanya menyisakan `Text("Riwayat Transaksi (0)")` di bagian paling atas).
+  3. Tombol `+` (`onQuickAdd`) di `MainActivity.kt:97` memanggil `navController.navigate("transactions")` tanpa `launchSingleTop = true`, sehingga penekanan ulang menumpuk back-stack baru dan mereset posisi tampilan ke atas.
+- **Relevant Files & Code Locations:** `android/app/src/main/java/com/finora/finance/MainActivity.kt:61-65, 96-97, 134-143`.
+- **Reproduction Steps:**
+  1. Buka APK FINORA pada instalasi bersih (belum ada akun di Room).
+  2. Ketuk tab `Transaksi` atau tombol `+` (`Catat Cepat`) pada navigasi bawah.
+  3. Ketuk tombol `Buat Akun Dompet Utama`.
+- **Expected Behavior:** Menekan tombol tambah dompet membuka formulir/modal input akun (nama, tipe kas/bank/e-wallet, saldo awal, opsi overdraft) dan setelah disimpan menampilkan kartu dompet serta tetap mempertahankan konteks pengguna tanpa lompatan layar tak terduga.
+- **Actual Behavior:** Tidak ada formulir yang terbuka; akun `"Dompet Utama"` bersaldo `Rp0` langsung dibuat diam-diam lalu tombol menghilang sehingga layar tampak kosong dan terpaku di bagian judul atas.
+- **Recommended Minimal Fix:** Buat rute/layar `accounts` dan modal sheet pembuatan/edit akun yang dipicu dari `BalanceCard` dan layar `Accounts`, gunakan `launchSingleTop = true` + `restoreState = true` pada seluruh navigasi termasuk `onQuickAdd`, dan tambahkan daftar transaksi + tombol aksi di `"transactions"`.
+- **Regression Risks:** `FinoraComposeUiTest.testQuickAddRoutingAndCreatePrimaryAccountPersistsToRoom` (`FinoraComposeUiTest.kt:63-76`) saat ini secara eksplisit mengklik `"Buat Akun Dompet Utama"` dan mengharapkan tombol itu hilang setelah membuat `"Dompet Utama"`; uji UI tersebut harus diperbarui seiring pengisian formulir dompet nyata.
+- **Required Verification Tests:** Compose UI test pengisian form akun (validasi nama kosong, saldo negatif tanpa overdraft, simpan ke Room), verifikasi tombol tidak menumpuk back stack.
+
+### `BUG-002` — Floating Bottom Navigation Tumpang Tindih / Menyatu dengan System Navigation Bar
+- **Affected Module:** M01–M21 (Global Navigation Shell & Edge-to-Edge)
+- **Severity:** **Critical**
+- **Root Cause:**
+  1. `MainActivity.kt:69-78` tidak memanggil `enableEdgeToEdge()` dan tidak mengatur warna/kontras system bars. Pada perangkat Android 15 (`targetSdk = 35`), sistem memaksa rendering *edge-to-edge*.
+  2. `Scaffold` (`MainActivity.kt:91-100`) tidak otomatis memberi `navigationBarsPadding()` pada komponen kustom `bottomBar = { FloatingBottomNavigation(...) }`.
+  3. `FloatingBottomNavigation` (`Components.kt:189-236`) hanya memiliki `.padding(horizontal = 12.dp, vertical = 10.dp)` tanpa `navigationBarsPadding()` / `windowInsetsPadding(WindowInsets.navigationBars)`.
+- **Relevant Files & Code Locations:** `MainActivity.kt:69-105`, `core/designsystem/Components.kt:189-236`.
+- **Reproduction Steps:** Jalankan APK di perangkat fisik dengan *gesture navigation* atau *3-button navigation* (terutama Android 15 / mode edge-to-edge).
+- **Expected Behavior:** Bilah navigasi mengambang berada aman di atas area *gesture pill* / tombol sistem *Back-Home-Recents* tanpa menutupi atau tersentuh secara tidak sengaja.
+- **Actual Behavior:** Bilah navigasi bawah FINORA merapat hingga tepi paling bawah layar dan bertumpuk/menyatu dengan kontrol navigasi sistem Android.
+- **Recommended Minimal Fix:** Aktifkan `enableEdgeToEdge(...)` di `MainActivity.onCreate()`, tambahkan `.windowInsetsPadding(WindowInsets.navigationBars)` (atau `.navigationBarsPadding()`) pada container terluar `FloatingBottomNavigation`, dan atur `contentWindowInsets` + `imePadding()` pada konten/formulir.
+- **Regression Risks:** Perubahan tinggi `bottomBar` mengubah ruang vertikal efektif `NavHost`; layar yang sebelumnya memakai `Column` statis bisa semakin sempit bila tidak dibuat scrollable.
+- **Required Verification Tests:** Instrumentation UI test memeriksa `boundsInRoot` item `FloatingBottomNavigation` terhadap `WindowInsets.navigationBars` serta uji visual pada mode navigasi gestur dan 3-tombol (Android 8, 13, 14, 15).
+
+### `BUG-003` — Kunci PIN & Biometrik Tidak Pernah Diterapkan Saat Aplikasi Dibuka
+- **Affected Module:** M12 (Security & Privacy)
+- **Severity:** **Critical**
+- **Root Cause:** `PinSecurityManager` dan `BiometricAuthHelper` diimplementasikan di `SecurityManagers.kt:29-134`, namun `MainActivity` dan `FinoraViewModel` tidak pernah membaca status `AppSettingsEntity.pinEnabled` / `biometricEnabled`, tidak merender layar kunci PIN, tidak melacak *auto-lock timeout* saat aplikasi ke background, dan tidak memanggil `BiometricAuthHelper.prompt(...)`.
+- **Relevant Files & Code Locations:** `MainActivity.kt:41-167`, `security/SecurityManagers.kt:29-134`, `data/local/Entities.kt:271-273`.
+- **Reproduction Steps:** Bahkan jika `AppSettingsEntity.pinEnabled = true` atau PIN tersimpan di `EncryptedSharedPreferences`, buka APK atau ketuk widget/notifikasi; `MainActivity` langsung menampilkan layar `home` atau rute tujuan.
+- **Expected Behavior:** Saat `pinEnabled == true`, aplikasi wajib menampilkan layar kunci PIN / BiometricPrompt sebelum merender data finansial atau menjalankan rute deep-link dari widget/notifikasi.
+- **Actual Behavior:** Aplikasi selalu langsung masuk tanpa gerbang otentikasi; `PinSecurityManager` dan `BiometricAuthHelper` tidak pernah dipanggil di jalur runtime UI.
+- **Recommended Minimal Fix:** Hubungkan `AppSettingsEntity` ke `FinoraViewModel`, tambahkan state `isLocked` berbasis `ProcessLifecycleOwner`/timeout `autoLockTimeoutSec`, tampilkan gerbang `PinLockScreen` Compose + `BiometricAuthHelper`, dan pertahankan gerbang kunci saat deep link dari widget/notifikasi masuk.
+- **Regression Risks:** Tes `FinoraComposeUiTest` harus tetap berjalan pada kondisi awal `pinEnabled = false` agar tidak memblokir pengujian UI lain, dan skenario lupa PIN harus menyediakan prosedur reset aman dengan konfirmasi eksplisit.
+- **Required Verification Tests:** Tes unit `PinSecurityManager` cooldown + integrasi Compose UI saat `pinEnabled = true` (termasuk recreation/rotation tidak membypass kunci!).
+
+### `BUG-004` — `FLAG_SECURE` Dipaksa Secara Permanen & Tidak Terhubung ke Pengaturan Privasi
+- **Affected Module:** M12 (Security & Privacy), M15 (Settings & Preferences)
+- **Severity:** **High**
+- **Root Cause:** `MainActivity.kt:71` memanggil `window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)` tanpa syarat di `onCreate()`, sementara kolom `AppSettingsEntity.screenshotPrivacyEnabled` (`Entities.kt:274`) tidak pernah diamati oleh `MainActivity` dan tidak ada UI pengaturannya.
+- **Relevant Files & Code Locations:** `MainActivity.kt:71`, `data/local/Entities.kt:274`.
+- **Reproduction Steps:** Buka APK di perangkat fisik lalu coba ambil screenshot atau rekam layar melalui tombol sistem/panel cepat.
+- **Expected Behavior:** Secara default (`screenshotPrivacyEnabled = true`) tangkapan layar memang dilindungi; namun pengguna semestinya dapat melihat status kontrol privasi layar di `Pengaturan & Keamanan` dan menonaktifkannya secara sadar (dengan otentikasi PIN bila aktif).
+- **Actual Behavior:** Screenshot dan perekaman layar selalu diblokir permanen tanpa informasi atau opsi pengaturan di aplikasi.
+- **Recommended Minimal Fix:** Pertahankan default `screenshotPrivacyEnabled = true`, amati nilainya dari Room (`AppSettingsEntity`) di `MainActivity` menggunakan `setFlags`/`clearFlags(FLAG_SECURE)`, dan sediakan sakelar terkontrol di layar Pengaturan Keamanan.
+- **Regression Risks:** Melemahkan keamanan jika sakelar bisa diubah tanpa otentikasi ketika PIN aktif — wajib tetap mensyaratkan PIN jika `pinEnabled = true` dan mempertahankan default `true`.
+- **Required Verification Tests:** Verifikasi `Window.attributes.flags and FLAG_SECURE` berubah sesuai `screenshotPrivacyEnabled` sambil menjaga default awal aktif.
+
+### `BUG-005` — UI Native Compose Belum Diimplementasikan / Hanya Stub pada 20 dari 23 Modul
+- **Affected Module:** M01–M21 (semua modul UI utama dan lanjutan)
+- **Severity:** **Critical**
+- **Root Cause:** Pada implementasi native Android (`MainActivity.kt:81-167`), `NavHost` hanya mendefinisikan 6 rute (`home`, `transactions`, `budget`, `reports`, `settings`, `subscriptions`), di mana 4 rute (`transactions`, `budget`, `reports`, `settings`, `subscriptions`) masih berupa teks judul atau nilai hardcoded (`BudgetGauge(0L, 0L, emptyList())`), `FinoraViewModel` hanya mengobservasi 6 tabel, `FinoraRepository` belum memiliki metode untuk mayoritas modul, dan 16 modul lain tidak memiliki layar/rute sama sekali — kontras dengan pratinjau Web (`src/`) yang memiliki ke-23 modul.
+- **Relevant Files & Code Locations:** `MainActivity.kt:41-167`, `FinoraRepository.kt:10-366`, `FinoraDatabase.kt:10-170`.
+- **Reproduction Steps:** Buka APK, telusuri setiap tab (`Beranda`, `Transaksi`, `Anggaran`, `Laporan`, `Profil`) dan perhatikan ketiadaan layar Dompet, Kategori, Tabungan, Utang/Piutang, Analitik, Impor/Ekspor, Backup/Restore, PIN, Pengingat, Pencarian, Langganan, Kalender, Dana Darurat, Forecast, Net Worth, serta Simulator Pelunasan Utang.
+- **Expected Behavior:** Seluruh 23 modul FINORA tersedia sebagai layar/fitur Jetpack Compose native yang terhubung penuh ke `FinoraRepository` dan Room v3.
+- **Actual Behavior:** APK baru menampilkan beranda minimalis dan kerangka tab kosong/stub.
+- **Recommended Minimal Fix:** Bangun bertahap layar Jetpack Compose modular (per domain/screen file terpisah di `ui/`), lengkapi metode `FinoraRepository` & `FinoraDao`, lalu daftarkan rute lengkap di `FinoraRoot` tanpa menduplikasi logika `FinancialEngine` / `PlanningEngine`.
+- **Regression Risks:** Risiko peningkatan kompleksitas state & recomposition; perlu pemisahan Screen/ViewModel/StateHolder yang bersih dan tetap memelihara rute `home`/`transactions`/`budget`/`reports`/`settings`/`subscriptions` untuk deep link widget/notifikasi.
+- **Required Verification Tests:** Compose UI instrumentation tests menyeluruh untuk seluruh 23 modul termasuk CRUD, empty/error states, dan rotasi layar.
+
+### `BUG-006` — `ScheduledBackupWorker` Menulis JSON Dummy Tidak Terenkripsi & Gagal Diinisialisasi WorkManager
+- **Affected Module:** M11 (Backup & Restore), M13 (Background Work)
+- **Severity:** **Critical**
+- **Root Cause:**
+  1. `FinoraWorkers.kt:149-154` menulis string dummy `{"accounts":${accounts.size},"transactions":${txs.size}}` alih-alih snapshot data Room lengkap, dengan `passphrase = null` (tanpa enkripsi), dan tidak mencatat metadata sukses ke `backup_metadata`.
+  2. `ScheduledBackupWorker(appContext, params, db: FinoraDatabase)` memerlukan `WorkerFactory` kustom, tetapi `FinoraApp` (`MainActivity.kt:32-39`) tidak mengimplementasikan `Configuration.Provider` atau menyediakan `WorkerFactory` (maupun menginjeksi DB via `applicationContext as FinoraApp`).
+- **Relevant Files & Code Locations:** `worker/FinoraWorkers.kt:113-160`, `MainActivity.kt:32-39`.
+- **Reproduction Steps:** Jadwalkan `PeriodicWorkRequestBuilder<ScheduledBackupWorker>` melalui `WorkManager` lalu jalankan worker.
+- **Expected Behavior:** Worker dapat diinstansiasi oleh `WorkManager`, mengekspor snapshot penuh semua tabel Room v3 dalam format `FINORA_BACKUP` v3 yang valid (terenkripsi bila dikonfigurasi), dan mencatat `BackupMetadataEntity` baik saat sukses maupun gagal.
+- **Actual Behavior:** Instansiasi worker oleh `WorkManager` gagal (`NoSuchMethodException` karena parameter `FinoraDatabase`), dan logikanya pun hanya menulis jumlah baris alih-alih cadangan data sebenarnya.
+- **Recommended Minimal Fix:** Ubah konstruktor `ScheduledBackupWorker` menjadi standar `(appContext: Context, params: WorkerParameters)` mengambil `(applicationContext as FinoraApp).database`, implementasikan serialisasi snapshot Room v3 penuh (`@Serializable FinoraBackupSnapshot`), dukung passphrase/status enkripsi yang aman, dan catat `BackupMetadataEntity` saat sukses.
+- **Regression Risks:** File backup lama tidak ada yang terpengaruh karena backup terjadwal belum pernah bisa menghasilkan snapshot yang dapat dipulihkan.
+- **Required Verification Tests:** Instrumentation test `WorkManagerTestInitHelper` + `TestListenableWorkerBuilder` memverifikasi eksekusi worker, penolakan SAF dicabut, dan restore sukses dari file hasil worker.
+
+### `BUG-007` — Celah Integritas Mutasi di `FinoraRepository` (`editTransaction`, `deleteTransaction`, `allowOverdraft`, `markSubscriptionPaid`)
+- **Affected Module:** M02 (Transactions), M03 (Accounts), M16 (Subscriptions), M20 (Net Worth History)
+- **Severity:** **High**
+- **Root Cause:**
+  1. `FinoraRepository.kt:173-175`: `editTransaction` membuat ID entri ledger baru dengan `"${it.id}-${System.currentTimeMillis()}"`; dua edit dalam 1 milidetik yang sama akan bertabrakan di `@PrimaryKey` `ledger_entries.id`.
+  2. `FinoraRepository.kt:66-89`: `recordTransaction` dan `markSubscriptionPaid` tidak mengecek `account.isActive`, `!account.isArchived`, maupun `account.allowOverdraft` sebelum mengurangi saldo akun.
+  3. `FinoraRepository.kt:159-213`: `editTransaction` mengizinkan pengurangan `EXPENSE.amount` di bawah jumlah `REFUND` anak yang sudah tercatat; `deleteTransaction` menghapus `EXPENSE` induk meski masih memiliki transaksi `REFUND` terkait (`parentTransactionId`).
+  4. `FinoraRepository.kt:242-305`: `markSubscriptionPaid` tidak memanggil `dao.markNetWorthSnapshotsStaleSince(now)` dan tidak memeriksa `sub.isActive`.
+- **Relevant Files & Code Locations:** `data/repository/FinoraRepository.kt:66-89, 159-213, 242-305`.
+- **Reproduction Steps:** (a) Edit transaksi yang sama 2× cepat dalam 1 ms, (b) hapus transaksi pengeluaran yang sudah memiliki refund sebagian, (c) catat pengeluaran melebihi saldo pada akun `allowOverdraft = false`, atau (d) bayar langganan setelah snapshot net worth bulan berjalan direkam.
+- **Expected Behavior:** ID ledger selalu unik (`UUID`), akun nonaktif/arsip atau overdraft terlarang ditolak, integritas `REFUND <= parent` terjaga saat edit/hapus, dan `markSubscriptionPaid` menandai snapshot net worth *stale*.
+- **Actual Behavior:** Risiko `SQLiteConstraintException`, saldo negatif diam-diam, refund yatim/pengeluaran neto negatif, dan snapshot kekayaan bersih basi.
+- **Recommended Minimal Fix:** Gunakan UUID acak pada `editTransaction` fresh ledger entries, tambahkan validasi status akun & overdraft + validasi `childRefunds` di `editTransaction`/`deleteTransaction`, tambahkan `require(sub.isActive)` dan `dao.markNetWorthSnapshotsStaleSince(now)` di `markSubscriptionPaid`.
+- **Regression Risks:** Uji yang melakukan edit berulang atau pengeluaran tanpa saldo harus memperhatikan penegakan aturan `allowOverdraft` (default `createAccount` adalah `allowOverdraft = false`).
+- **Required Verification Tests:** Tambah kasus uji Room di `FinoraDatabaseTest` untuk edit ganda berurutan, blokir overdraft, blokir hapus parent ber-refund, dan invalidasi stale snapshot saat bayar langganan.
+
+### `BUG-008` — Database Baru Tidak Melakukan Seeding `AppSettingsEntity` & Kategori Default Indonesia
+- **Affected Module:** M15 (Settings), M04 (Categories), M18 (Emergency Fund), M22 (Widgets)
+- **Severity:** **High**
+- **Root Cause:** `FinoraApp.database` (`MainActivity.kt:33-37`) membangun Room tanpa `RoomDatabase.Callback.onCreate` untuk mengisi baris tunggal `AppSettingsEntity(id = "singleton")` maupun daftar kategori default (`cat-exp-food`, `cat-exp-transport`, `cat-exp-bills`, `cat-exp-health`, `cat-inc-salary`, dll.). Akibatnya `dao.getSettings()` mengembalikan `null`, yang oleh `FinoraGlanceWidgets.kt:69` (`val mask = settings == null || ...`) ditafsirkan sebagai `maskAmounts = true` permanen.
+- **Relevant Files & Code Locations:** `MainActivity.kt:33-37`, `FinoraDatabase.kt:172-209`, `widget/FinoraGlanceWidgets.kt:68-69`, `data/local/Entities.kt:374`.
+- **Reproduction Steps:** Instal APK baru, buat akun/transaksi, lalu pasang Widget Saldo (`BalanceOverviewWidget`) atau `FinancialSnapshotWidget` di launcher.
+- **Expected Behavior:** Instalasi baru memiliki kategori baku Indonesia siap pakai dan baris `AppSettingsEntity` default (`hideAmounts = false`, `pinEnabled = false`, `screenshotPrivacyEnabled = true`) sehingga widget menampilkan saldo nyata kecuali pengguna mengaktifkan sembunyi/PIN.
+- **Actual Behavior:** Tabel `categories` kosong dan `app_settings` kosong sehingga widget selalu menampilkan `Rp••••••`.
+- **Recommended Minimal Fix:** Tambahkan `RoomDatabase.Callback` pada `FinoraDatabase` (menggunakan `Executors.newSingleThreadExecutor()` atau coroutine saat `onCreate`/`onOpen` idempoten) untuk menanam `AppSettingsEntity` default, kategori default Indonesia (`INSERT OR IGNORE`), dan `EmergencyFundConfigEntity` default.
+- **Regression Risks:** `FinoraComposeUiTest` memanggil `app.database.clearAllTables()` di `@Before`; oleh karena itu kode UI dan widget juga harus tetap aman saat baris settings sementara kosong.
+- **Required Verification Tests:** Instrumentation test pembukaan database baru memverifikasi `getSettings() != null` dan kategori default terpasang, serta tidak menimpa pengaturan pengguna saat `MIGRATION_2_3`.
+
+### `BUG-009` — Worker Pengingat & Aksi Notifikasi Tidak Dijadwalkan / Tidak Memicu Notifikasi Aksi
+- **Affected Module:** M13 (Notifications & Reminders), M23 (Notification Actions)
+- **Severity:** **High**
+- **Root Cause:**
+  1. `RecurringAndReminderWorker.doWork()` (`FinoraWorkers.kt:27-30`) hanya memanggil `ensureNotificationChannel()` dan langsung mengembalikan `Result.success()` tanpa membaca `reminders`, `subscriptions`, atau `recurring_transactions`.
+  2. `showBillNotificationWithActions(...)` (`FinoraWorkers.kt:59-105`) tidak pernah dipanggil di mana pun pada kode produksi.
+  3. `WorkManager.getInstance(...).enqueueUniquePeriodicWork(...)` tidak pernah dipanggil di `FinoraApp`/`MainActivity`.
+  4. `MainActivity` tidak pernah meminta izin runtime `Manifest.permission.POST_NOTIFICATIONS` untuk Android 13+ (API 33+).
+  5. `NotificationActionReceiver` (`NotificationActionReceiver.kt:96-102`) pada aksi `ACTION_RECORD_PAYMENT` langsung meluncurkan `"transactions"` tanpa meneruskan `targetKind`/`targetId` dan tanpa memeriksa kunci PIN (`executeNotificationAction` baris 55 tidak memeriksa `pinEnabled`).
+- **Relevant Files & Code Locations:** `worker/FinoraWorkers.kt:22-106`, `notification/NotificationActionReceiver.kt:34-103`, `MainActivity.kt:32-79`.
+- **Reproduction Steps:** Buat tagihan jatuh tempo atau pengingat di Room, biarkan aplikasi berjalan; tidak ada WorkManager yang berjalan dan tidak ada notifikasi OS yang muncul.
+- **Expected Behavior:** WorkManager periodik mengevaluasi tagihan jatuh tempo (`reminderDaysBefore`), pengingat aktif, dan jadwal berulang; meminta izin notifikasi sesuai Android 13+; dan aksi notifikasi menghormati PIN serta membawa konteks target.
+- **Actual Behavior:** Fitur notifikasi terjadwal tidak pernah berjalan di runtime.
+- **Recommended Minimal Fix:** Implementasikan evaluasi pengingat & tagihan jatuh tempo di `RecurringAndReminderWorker.doWork()`, jadwalkan `PeriodicWorkRequest` di `FinoraApp`, tambahkan permintaan izin `POST_NOTIFICATIONS` yang halus di UI saat pengingat diaktifkan, dan lewatkan parameter target + gerbang PIN pada `ACTION_RECORD_PAYMENT`.
+- **Regression Risks:** Risiko notifikasi berulang untuk tagihan yang sama setiap siklus worker — perlukan penanda idempoten notifikasi per siklus tagihan.
+- **Required Verification Tests:** Tes `TestListenableWorkerBuilder` untuk `RecurringAndReminderWorker`, tes `executeNotificationAction`, dan verifikasi manual bilah notifikasi di Android 8–15.
+
+### `BUG-010` — Home Screen Widget Menjadi Basi Setelah Mutasi Aplikasi & Mengabaikan Intent Quick Action
+- **Affected Module:** M22 (Home Screen Widgets A–E)
+- **Severity:** **High**
+- **Root Cause:**
+  1. `FinoraWidgetUpdater.updateAllWidgets(context)` hanya dipanggil di `NotificationActionReceiver.kt:93`, tidak pernah dipanggil setelah pengguna menambah/mengedit/menghapus transaksi, akun, anggaran, atau pengaturan di dalam aplikasi.
+  2. `QuickActionsWidget` (`FinoraGlanceWidgets.kt:251-271`) mengirim `EXTRA_QUICK_TX_TYPE` (`EXPENSE`, `INCOME`, `TRANSFER`), tetapi `MainActivity.kt:72` tidak pernah membaca `EXTRA_QUICK_TX_TYPE` dan tidak meng-override `onNewIntent(intent)` jika aplikasi sudah berada di memori.
+- **Relevant Files & Code Locations:** `widget/FinoraGlanceWidgets.kt:129-144, 243-274`, `MainActivity.kt:68-79`, `data/repository/FinoraRepository.kt`.
+- **Reproduction Steps:** Sematkan Widget A/B/D/E di home screen, ubah transaksi di aplikasi, lalu periksa widget (data tidak terbarui segera). Ketuk `- Keluar` / `+ Masuk` / `Transfer` pada Widget C (`QuickActionsWidget`); aplikasi terbuka di tab umum tanpa tipe transaksi terpilih.
+- **Expected Behavior:** Setiap mutasi data memicu `FinoraWidgetUpdater.updateAllWidgets(appContext)`, dan ketukan `QuickActionsWidget` langsung membuka formulir transaksi dengan tipe yang dipilih (setelah membuka kunci PIN bila aktif).
+- **Actual Behavior:** Widget hanya menunggu interval 30 menit OS, dan aksi cepat widget tidak membuka form transaksi sesuai jenisnya.
+- **Recommended Minimal Fix:** Sediakan callback/hook pembaruan widget dari `FinoraRepository` (atau observasi ringan di `FinoraApp`), tangani `EXTRA_QUICK_TX_TYPE` + `onNewIntent` di `MainActivity`, dan pastikan `PendingIntent` tiap tombol `QuickActionsWidget` unik (mis. `action` atau `data` URI berbeda karena Android mengabaikan `extras` saat membandingkan `PendingIntent`).
+- **Regression Risks:** Pembaruan widget berulang saat impor massal harus di-debounce agar tidak membebani binder IPC OS.
+- **Required Verification Tests:** Instrumentation test `MainActivity` menerima `EXTRA_QUICK_TX_TYPE` via `onCreate` & `onNewIntent`, serta verifikasi pembaruan widget langsung pada emulator/perangkat fisik.
+
+### `BUG-011` — Cacat Tata Letak Responsif, Aksesibilitas & Konfigurasi Tema di `Components.kt` dan `MainActivity.kt`
+- **Affected Module:** M01–M23 (UI/UX, Kompatibilitas Perangkat Global, Kualitas Visual 4A)
+- **Severity:** **Medium**
+- **Root Cause:**
+  1. `MainActivity.kt:135-164`: Seluruh rute selain `home` menggunakan `Column(fillMaxSize())` tanpa `verticalScroll()`, rawan terpotong pada layar pendek, mode *landscape*, atau saat keyboard terbuka; tidak ada `imePadding()`.
+  2. `MainActivity.kt:107, 125`: `LazyColumn` di `home` belum memakai `rememberLazyListState()` dan `items(...)` belum memiliki `key = { it.id }`.
+  3. `MainActivity.kt:74`: `FinoraTheme(darkTheme = true)` di-*hardcode*, memutus dukungan `ThemeMode.LIGHT` / `ThemeMode.SYSTEM`.
+  4. `Components.kt:95-108` (`BalanceCard`): `Row(SpaceBetween)` dengan 3 `Column` tanpa `Modifier.weight(1f)` berisiko meluber/tumpang tindih pada ponsel sempit (`320–360dp`) saat nominal miliaran IDR atau `fontScale >= 1.3x`.
+  5. `Components.kt:135-183` (`BudgetGauge`): `Canvas(240.dp, 130.dp)` berukuran tetap dengan teks `Column` bertumpuk di dalam lengkungan; pada `fontScale` besar teks dapat menabrak busur grafik. Juga `Color(android.graphics.Color.parseColor(seg.colorHex))` (`baris 162`) tanpa `runCatching` dapat membuat UI crash jika kode warna heksadesimal tidak valid.
+  6. `Components.kt:202-234` (`FloatingBottomNavigation`): 6 `IconButton` tanpa label teks (mengurangi kejelasan ikon laporan vs anggaran), tombol `+` memakai `Box(46.dp)` (`< 48.dp` target sentuh minimum Android) membungkus `IconButton`, dan pada lebar `320dp` jarak antar tombol sangat rapat.
+- **Relevant Files & Code Locations:** `MainActivity.kt:74, 107-164`, `core/designsystem/Components.kt:95-236`.
+- **Reproduction Steps:** Uji pada layar lebar `320dp`, orientasi *landscape*, atau aktifkan ukuran font sistem *Largest (200%)* di Pengaturan Android.
+- **Expected Behavior:** Seluruh layar dapat digulir, kolom angka adaptif dengan `weight(1f)` + `maxLines` aman, target sentuh minimal `48.dp`, warna heksa diparsing aman, dan tema mengikuti `AppSettingsEntity.themeMode`.
+- **Actual Behavior:** Teks/elemen berisiko bertabrakan pada skala font besar atau layar sempit, layar non-home tidak dapat digulir, dan tema terang tidak dapat diaktifkan.
+- **Recommended Minimal Fix:** Gunakan `LazyColumn`/`verticalScroll` + `imePadding()` di semua layar, tambahkan `key` & `rememberLazyListState()`, beri `weight(1f)` & pembatasan baris rapi pada `BalanceCard`, letakkan ringkasan angka `BudgetGauge` secara aman/adaptif terhadap `fontScale` + bungkus `parseColor` dengan fallback warna aman, jadikan FAB `+` `48.dp` tanpa `IconButton` ganda di dalam `Box`, dan ikat `FinoraTheme` ke `AppSettingsEntity.themeMode`.
+- **Regression Risks:** Rendah bila menggunakan modifier Compose standar.
+- **Required Verification Tests:** Compose UI tests pada konfigurasi font scale `1.5f`, lebar layar kompak (`320dp`), dan orientasi landscape.
+
+### `BUG-012` — Cacat Logika Proyeksi di `PlanningEngine.computeCashFlowForecast`
+- **Affected Module:** M19 (Cash Flow Forecast)
+- **Severity:** **Medium**
+- **Root Cause:**
+  1. `PlanningEngine.kt:174-189`: Langganan yang sudah melewati jatuh tempo (*overdue*) dan belum dibayar (`cursor < nowMillis`) dilewati oleh kondisi `if (cursor >= nowMillis)`.
+  2. `PlanningEngine.kt:206`: Loop proyeksi berjalan `for (i in 1..days)` (`nowMillis + i * DAY_MS`), sedangkan `cursor >= nowMillis` / `rec.nextRunMillis in nowMillis..endMillis` menampung kejadian pada hari ke-0 (`jakartaDayKey(nowMillis)`), sehingga jadwal yang jatuh tempo **hari ini** tersimpan di map tetapi tidak pernah dihitung ke saldo berjalan!
+  3. `PlanningEngine.kt:192-199`: Transaksi berulang (`RecurringTransactionEntity`) hanya diproyeksikan **1 kali** (`if (rec.nextRunMillis in nowMillis..endMillis)`), bukan berulang sesuai frekuensinya selama horizon 30–365 hari.
+  4. `PlanningEngine.kt:143`: Menerima parameter `debts: List<DebtEntity>`, namun tidak memproyeksikan cicilan minimum/jatuh tempo utang ke arus keluar terjadwal.
+- **Relevant Files & Code Locations:** `domain/engine/PlanningEngine.kt:137-229`.
+- **Reproduction Steps:** Panggil `computeCashFlowForecast` untuk 90 hari dengan tagihan jatuh tempo tepat hari ini (`nowMillis`), transaksi berulang bulanan (`MONTHLY`), atau utang dengan `minimumMonthlyPayment`.
+- **Expected Behavior:** Item hari ke-0/terlambat belum lunas diperhitungkan akurat, transaksi berulang diproyeksikan berulang sepanjang horizon sesuai siklusnya, dan cicilan utang terjadwal opsional tercermin di outflow.
+- **Actual Behavior:** Kejadian hari ini menghilang dari kurva saldo dan recurring bulanan hanya muncul sekali dalam horizon 90 hari.
+- **Recommended Minimal Fix:** Mulai indeks hari proyeksi dari `0` (hari ini) atau gabungkan item hari ke-0 + overdue ke hari pertama, iterasikan `RecurringTransactionEntity` seperti loop `SubscriptionBillEntity` sepanjang `endMillis`, dan sertakan jadwal cicilan minimum utang aktif jika ada `dueDateMillis`.
+- **Regression Risks:** Uji existing `PlanningAndSecurityUnitTest.verifyM19ForecastExcludesInternalTransfersAndDetectsDeficit` memakai `nextRunMillis = now + 1 day` dan `7` hari — pastikan jumlah titik (`points.size == horizonDays`) tetap konsisten dan tes existing tetap hijau.
+- **Required Verification Tests:** Tambah unit test pada `PlanningAndSecurityUnitTest` untuk proyeksi 90 hari recurring berulang dan jatuh tempo hari ke-0.
+
+### `BUG-013` — Bottleneck Performa `syncAccountBalance` Membaca Seluruh `ledger_entries` Tiap Transaksi
+- **Affected Module:** M02 (Transactions), M03 (Accounts), Performa Database Skala 10k–50k
+- **Severity:** **Medium**
+- **Root Cause:** `FinoraRepository.syncAccountBalance(accountId)` (`FinoraRepository.kt:360-364`) memanggil `dao.getAllLedgerEntries()` — memuat seluruh tabel `ledger_entries` ke memori JVM lalu memindainya di Kotlin setiap kali `recordTransaction`, `recordRefund`, `markSubscriptionPaid`, `deleteTransaction` (2× untuk transfer), dan `editTransaction` (hingga 4× per panggilan!). Pada dataset `50.000` transaksi (`100.000+` entri ledger), setiap simpan/edit transaksi berisiko menimbulkan lonjakan GC/OOM dan lag UI.
+- **Relevant Files & Code Locations:** `data/repository/FinoraRepository.kt:360-364`, `data/local/FinoraDatabase.kt:50-63`.
+- **Reproduction Steps:** Simpan atau edit transaksi transfer pada database yang sudah memiliki `50.000` transaksi (`100.000` entri ledger).
+- **Expected Behavior:** Pembaruan `cachedBalance` menghitung saldo satu akun langsung lewat query agregasi SQLite (`SUM`) terindeks `Index("accountId", "dateMillis")`.
+- **Actual Behavior:** Memuat seluruh ratusan ribu baris `LedgerEntryEntity` ke memori hingga 4 kali per edit.
+- **Recommended Minimal Fix:** Tambahkan query DAO agregat `@Query("SELECT COALESCE(SUM(CASE WHEN side = 'DEBIT' THEN amount ELSE -amount END), 0) FROM ledger_entries WHERE accountId = :accountId AND kind = 'ASSET_CASH' AND isReversed = 0")` untuk `syncAccountBalance(accountId)` sambil tetap mempertahankan `FinancialEngine.computeAccountBalance` untuk audit rekonsiliasi.
+- **Regression Risks:** Pastikan nilai query SQL identik persis dengan logika `FinancialEngine.computeAccountBalance` (`Long`, filter `isReversed == 0`, `kind == 'ASSET_CASH'`).
+- **Required Verification Tests:** Uji komparasi di `FinoraDatabaseTest` bahwa saldo hasil SQL query selalu sama dengan `FinancialEngine.computeAccountBalance` + benchmark `50.000` transaksi.
+
+### `BUG-014` — Ekspor CSV Tidak Menetralisir Formula Injection & XLSX Tidak Meng-escape `>` / Tidak Ada Mapper Impor
+- **Affected Module:** M10 (Import & Export)
+- **Severity:** **Medium**
+- **Root Cause:**
+  1. `CsvExporterImporter.exportTransactions` (`DocumentExporters.kt:63-80`) menyertakan `tx.description` dan `tx.notes` tanpa prefix keamanan (padahal impor sudah punya `sanitizeFormulaText`, sehingga membuka hasil ekspor di Excel dapat mengeksekusi sel diawali `=`, `+`, `-`, `@`) dan tidak menyertakan UTF-8 BOM untuk kompatibilitas Excel Windows.
+  2. `XlsxExporter.sheetXml` (`DocumentExporters.kt:150`) hanya mengganti `&` dan `<`, tidak mengganti `>` (`&gt;`) atau karakter kontrol XML ilegal; lebih dari 26 kolom juga akan menghasilkan referensi sel non-A1 (`'A' + cIdx`).
+  3. `XlsxImporter` hanya mengembalikan mentahan `List<SheetData>` tanpa mapper/validator ke `TransactionEntity` dan belum ada alur SAF impor/ekspor di UI.
+- **Relevant Files & Code Locations:** `export/DocumentExporters.kt:57-85, 145-156`.
+- **Reproduction Steps:** Ekspor transaksi dengan deskripsi `=HYPERLINK(...)` atau teks berisi `>` lalu buka di Excel / parser XML ketat.
+- **Expected Behavior:** Sel formula berbahaya saat ekspor CSV dinetralkan atau diawali kutip aman sesuai kebijakan sanitasi proyek, XML XLSX valid menyeluruh (`&`, `<`, `>`, kontrol XML), dan tersedia mapper impor CSV/XLSX tervalidasi ke Room.
+- **Actual Behavior:** Karakter `>` dan karakter formula CSV ekspor lolos tanpa sanitasi.
+- **Recommended Minimal Fix:** Escape `>` (`&gt;`) + strip XML control chars di `XlsxExporter.sheetXml`, terapkan perlindungan formula injection pada `CsvExporterImporter.exportTransactions`, dan buat mapper/validator impor CSV & XLSX dengan preview + pencegahan duplikat ke `FinoraRepository`.
+- **Regression Risks:** Uji existing `PlanningAndSecurityUnitTest.verifyCsvExportWritesExpectedUtf8HeadersAndEscapesQuotes` harus tetap terpenuhi; perhatikan bahwa tes tersebut memakai deskripsi `"Kopi, \"Spesial\""` (tidak diawali `=,+,-,@`) dan memeriksa header tepat `"Tanggal,Tipe,..."` sehingga penambahan UTF-8 BOM harus dipertimbangkan agar tidak mematahkan `startsWith("Tanggal,...")` (atau jadikan BOM opsional/sesuai test!).
+- **Required Verification Tests:** Unit test round-trip CSV/XLSX dengan karakter `< > & = + - @`.
+
+### `BUG-015` — Audit Rekonsiliasi Tidak Memeriksa Konsistensi Saldo Utang vs Ledger & Repo Belum Memiliki Alur Pembayaran Utang Atomik
+- **Affected Module:** M07 (Debt & Receivables), M02 (Accounting Integrity)
+- **Severity:** **Medium**
+- **Root Cause:** `FinancialEngine.runReconciliationAudit` (`FinancialEngine.kt:199-250`) memvalidasi keseimbangan Debit==Kredit dan `AccountEntity.cachedBalance`, tetapi tidak memeriksa apakah `DebtEntity.principalAmount - paidPrincipalAmount` selaras dengan entri `LIABILITY_DEBT` / `ASSET_RECEIVABLE` di `ledger_entries`. Di samping itu, `FinoraRepository` belum memiliki fungsi `createDebt` / `recordDebtPayment` atomik yang memastikan pembaruan `DebtEntity` + insert `DebtPaymentEntity` + `TransactionEntity` pokok & bunga berjalan dalam satu transaksi Room.
+- **Relevant Files & Code Locations:** `domain/engine/FinancialEngine.kt:199-250`, `data/repository/FinoraRepository.kt`.
+- **Reproduction Steps:** Perbarui `DebtEntity` secara langsung atau rekam transaksi `DEBT_REPAY_PRINCIPAL` tanpa memperbarui `paidPrincipalAmount`, lalu jalankan `runReconciliationAudit` — laporan menyatakan `isHealthy = true` padahal liabilitas/piutang tidak sinkron dengan buku besar.
+- **Expected Behavior:** Pembayaran utang/piutang diproses atomik di `FinoraRepository` (pokok & bunga terpisah) dan `runReconciliationAudit` mendeteksi ketidaksinkronan utang terhadap ledger.
+- **Actual Behavior:** Anomali antara `DebtEntity` dan ledger tidak terdeteksi oleh audit rekonsiliasi.
+- **Recommended Minimal Fix:** Tambahkan `createDebtOrReceivable` & `recordDebtPayment` atomik di `FinoraRepository`, serta verifikasi kecocokan `LIABILITY_DEBT` / `ASSET_RECEIVABLE` pada `runReconciliationAudit`.
+- **Regression Risks:** Pastikan tes existing (`verifyReconciliationDetectsMismatchDuplicateAndOrphan` dan `verifyMasterPlanRupiahWalkthroughAndInvariants`) tetap konsisten ketika `DebtEntity` disediakan atau kosong.
+- **Required Verification Tests:** Unit test & Room test pembayaran pokok+bunga utang dan piutang + deteksi anomali `DEBT_LEDGER_MISMATCH`.
+
+---
+
+## 4. Audit Integritas Finansial Lintas Modul
+
+| Aspek Integritas | Status Kode Kotlin Saat Ini | Temuan Rinci |
+| :--- | :--- | :--- |
+| **Presisi Integer `IDR` (`Long`)** | Terjaga di Domain/DB | Seluruh entitas Room, `FinancialEngine`, `PlanningEngine`, dan `Formatters` memakai `Long` integer Rupiah (tidak memakai `Float`/`Double` untuk penyimpanan/penjumlahan nominal). |
+| **Pemasukan & Pengeluaran + `REFUND`** | Konsisten di `FinancialEngine` & Widget | `computePeriodSummary` (`FinancialEngine.kt:140-147`) menjumlahkan `INCOME` + `RECEIVABLE_INTEREST_RECEIVED` untuk pemasukan, serta `(EXPENSE + DEBT_INTEREST_PAID) - REFUND` (`coerceAtLeast(0L)`) untuk pengeluaran neto. Widget (`FinoraGlanceWidgets.kt:83-103`) memakai rumus yang konsisten. **Namun** `MainActivity` layar `"budget"` mengabaikan engine dan meng-hardcode `0L` (`BUG-005`). |
+| **Pengecualian Transfer Internal** | Terjaga di Engine & Forecast | `TRANSFER` dan `SAVINGS_TRANSFER` hanya memindah `ASSET_CASH` antarakun dan dikecualikan dari income/expense maupun forecast (`PlanningEngine.kt:193`). |
+| **Saldo Sumber & Tujuan + Overdraft** | Parsial (`BUG-007`) | `FinancialEngine.buildLedgerEntries` mendebit tujuan dan mengkredit sumber dengan benar, tetapi `FinoraRepository.recordTransaction` tidak menegakkan flag `allowOverdraft` maupun status akun `isActive`/`isArchived`. |
+| **Utang, Piutang, Pokok vs Bunga** | Engine Benar, Repo/Audit Belum Lengkap (`BUG-015`) | Pokok utang/piutang dipisah ke `LIABILITY_DEBT` / `ASSET_RECEIVABLE` sementara bunga ke `REVENUE_INCOME` / `EXPENSE_OUTFLOW`, tetapi belum ada metode atomik `FinoraRepository` & cross-check rekonsiliasi utang. |
+| **Tabungan Virtual vs Transfer** | Engine Benar, Repo/UI Kosong (`BUG-005`) | `SAVINGS_ALLOCATION` memakai `VIRTUAL_SAVINGS_MEMO` sehingga tidak menggandakan kas/aset; belum terhubung ke `FinoraRepository`/UI. |
+| **Kekayaan Bersih & Snapshot Historis** | Parsial (`BUG-007`) | `FinancialPosition` menghitung `ownedTotal + receivables - liabilities`. `captureNetWorthSnapshot` bekerja, tetapi `markSubscriptionPaid` tidak memanggil `markNetWorthSnapshotsStaleSince`. |
+| **Cash Flow Forecast** | Ada Cacat (`BUG-012`) | `PlanningEngine.computeCashFlowForecast` melewatkan jatuh tempo hari ini (hari 0), tagihan overdue, perulangan transaksi `RecurringTransactionEntity`, dan jadwal pembayaran utang. |
+| **Penulisan Atomik & Anti-Duplikat** | Baik di Repo yang Sudah Ada | `FinoraRepository` membungkus mutasi dengan `db.withTransaction`, memakai indeks unik `postingKey` + `subscription_payments(subscriptionId, cycleKey)` untuk idempoten, namun `editTransaction` berisiko tabrakan ID timestamp (`BUG-007`). |
+| **Konsistensi Antara Web (`src/`) vs APK (`android/`)** | **Terpisah Total** | Pratinjau Web (`src/`) memiliki implementasi interaktif penuh 23 modul di `IndexedDB`/memori JS, sedangkan APK Android (`android/`) baru mengimplementasikan UI dasar 6 rute di `MainActivity.kt` sehingga kapabilitas di HP Android jauh tertinggal dari spesifikasi Web. |
+
+---
+
+## 5. Audit Kualitas Visual, UI/UX & Kompatibilitas Smartphone Global (Bagian 4 & 4A)
+
+### A. Temuan Visual & UI/UX Per Layar (Section 4A)
+1. **Identitas Visual & Tema (`Theme.kt`):** Palet Obsidian (`#07080F`), Midnight Navy (`#0F1221`), dan Violet (`#7C5CFF`) dengan semantik Emerald/Coral sudah sesuai arah desain premium FINORA; namun `FinoraTheme(darkTheme = true)` di-*hardcode* di `MainActivity.kt:74`, tidak ada top app bar (judul layar disisipkan polos ke `Column`/`LazyColumn` tanpa padding status bar terkelola), dan kontras label sekunder `#8B98B8` pada `#0F1221` perlu verifikasi terhadap teks kecil `11.sp` (`BalanceCard` baris 97/101/105).
+2. **Hierarki & Konsistensi Lintas Layar:**
+   - **Beranda (`home`):** Menampilkan `BalanceCard` dan maksimal 10 transaksi memakai `FinanceSummaryCard` (bukan komponen baris transaksi khusus dengan ikon kategori/arah arus/warna semantik seperti di `src/components/DesignSystem.tsx`), sehingga semua item transaksi terlihat seragam datar tanpa pembeda visual Masuk vs Keluar vs Transfer dan tanpa status kosong (*empty state*).
+   - **Transaksi (`transactions`):** Terlalu kosong—hanya teks `Riwayat Transaksi (N)` dan tombol `Buat Akun Dompet Utama` yang langsung lenyap saat diklik (`BUG-001`).
+   - **Anggaran (`budget`):** `BudgetGauge` selalu menampilkan `Rp0` / `"Batas belum diatur"` meski ada transaksi atau anggaran (`BUG-005`). Di `Components.kt:142-183`, teks di dalam lengkungan berukuran `22.sp` pada tinggi `165.dp` dapat menabrak busur ketika `fontScale` > 1.3x atau angka miliaran.
+   - **Laporan (`reports`), Pengaturan (`settings`), Langganan (`subscriptions`):** Hanya berupa satu baris teks judul di kiri atas (`empty screen`), terlihat belum selesai dan membingungkan pengguna.
+   - **Navigasi Bawah (`FloatingBottomNavigation`, `Components.kt:189-236`):** Memuat 6 ikon rapat tanpa label teks (ikon `PieChart` vs `BarChart` berdekatan mudah tertukar tanpa teks), tombol tengah `+` berukuran `46.dp` (`< 48.dp`), dan menyatu/tertabrak bar navigasi OS Android (`BUG-002`).
+   - **Dialog / Bottom Sheet / Keyboard / Loading / Error States:** Belum ada satupun modal form, snackbar error, loading indicator, atau dialog konfirmasi di APK Android native.
+
+### B. Matriks Kompatibilitas Smartphone Android (API 26–35)
+
+| Dimensi Konfigurasi | Status Kode Saat Ini | Risiko & Celah Teridentifikasi |
+| :--- | :--- | :--- |
+| **Versi Android (API 26–35)** | `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35` | Tanpa `enableEdgeToEdge()` & `WindowInsets` (`BUG-002`), API 35 (Android 15) memaksa edge-to-edge sehingga bottom bar bertumpuk dengan nav bar OS; pada API 33–35 izin `POST_NOTIFICATIONS` belum diminta (`BUG-009`). |
+| **Mode Navigasi (Gestur & 3-Tombol)** | **GAGAL (`BUG-002`)** | Keduanya bertabrakan dengan `FloatingBottomNavigation` karena tidak ada `navigationBarsPadding()`. |
+| **Ukuran Layar & Aspek Rasio (Compact 320dp, Standard, Large, Foldable)** | **Risiko Tinggi (`BUG-011`)** | `FloatingBottomNavigation` 6 tombol + padding sempit di `320dp`; `BalanceCard` 3 kolom tanpa `weight(1f)` meluber di lebar sempit; `Column` tanpa `verticalScroll()` terpotong pada tinggi pendek/rasio 16:9/21:9. |
+| **Font Scaling / Aksesibilitas** | **Risiko Tinggi (`BUG-011`)** | `BudgetGauge` fixed `165.dp`/`240.dp` bertabrakan pada `fontScale` besar; navigasi bawah tidak memiliki label teks; kontainer `+` `46.dp < 48.dp`. |
+| **Orientasi (Portrait & Landscape) + Rotasi** | **Risiko Sedang** | Layar `transactions`/`budget`/`reports`/`settings`/`subscriptions` tidak bisa digulir dalam *landscape*; belum ada `FinoraComposeUiTest` terverifikasi untuk semua layar baru. |
+| **Display Cutout & Status Bar** | **Risiko Sedang** | Karena `enableEdgeToEdge()` tidak diset eksplisit dan `MainActivity` bergantung pada `Scaffold` default, perlu verifikasi `displayCutout` + `statusBarsPadding` konsisten di seluruh API 26–35. |
+| **Konfigurasi yang Sudah Diuji vs Belum Diuji** | **Hanya 1 Perangkat Fisik (Manual Awal)** | **Sudah diuji terbatas:** 1 perangkat fisik oleh pengguna (ditemukan 4 bug). **Belum diuji:** API 26, 29, 31, 33, 34, 35 emulator/fisik; ukuran `320dp`/HD+/`480dp`/QHD+; 3-tombol vs gestur terpisah; orientasi landscape; `fontScale` 1.5x/2.0x; `FinoraComposeUiTest` belum dieksekusi di CI. |
+
+---
+
+## 6. Audit Fitur Native Android, Keamanan & Performa
+
+1. **Home Screen Widgets A–E (`FinoraGlanceWidgets.kt`):**
+   - XML `widget_*_info.xml` dan 5 `GlanceAppWidgetReceiver` di `AndroidManifest.xml` sudah valid secara deklaratif.
+   - Cacat aktif: tidak pernah di-refresh oleh `FinoraRepository` (`BUG-010`), selalu menampilkan nominal bertopeng `Rp••••••` di instalasi baru karena `app_settings` tidak di-seed (`BUG-008`), `QuickActionsWidget` tidak diproses oleh `MainActivity` (`BUG-010`), serta **belum diuji di Android OS / launcher**.
+2. **WorkManager, Notifikasi & Notification Actions (`FinoraWorkers.kt`, `NotificationActionReceiver.kt`):**
+   - `NotificationActionReceiver` aman dengan `android:exported="false"`, `FLAG_IMMUTABLE`, dan validasi idempoten siklus `sub:{id}:{cycleKey}` + PIN guard pada `ACTION_MARK_SUBSCRIPTION_PAID`.
+   - Cacat aktif: `RecurringAndReminderWorker` adalah stub no-op, `ScheduledBackupWorker` menulis dummy JSON & kurang `WorkerFactory`, `WorkManager` tidak pernah dijadwalkan, izin `POST_NOTIFICATIONS` tidak diminta, dan `ACTION_RECORD_PAYMENT` kehilangan konteks + bypass PIN (`BUG-006`, `BUG-009`).
+3. **BiometricPrompt, Keystore & SAF:**
+   - `PinSecurityManager` menggunakan `MasterKey` AES256-GCM + `EncryptedSharedPreferences` + PBKDF2-HMAC-SHA256 100k iterasi (untuk PIN) dan `BackupCryptoManager` memakai AES-256-GCM + PBKDF2 120k iterasi (untuk backup) — kriptografinya kuat, **tetapi belum terhubung ke UI/startup `MainActivity` maupun SAF picker** (`BUG-003`, `BUG-005`).
+4. **Performa & Benchmark (`1k` / `10k` / `50k`):**
+   - Benchmark JVM murni (`FinancialEngineTest.benchmarkEngineAtScale1k10kAnd50k`) sudah **LULUS** di GitHub Actions Run `46475179501`.
+   - Benchmark SQLite/Room Android (`FinoraAndroidPerformanceTest`) masih **NOT RUN** (job emulator di-skip).
+   - Pada skala `50.000` transaksi, terdapat bottleneck nyata di `FinoraRepository.syncAccountBalance` (`BUG-013`) dan `FinoraViewModel` yang meng-observe seluruh list `transactions` & `ledgerEntries` sekaligus tanpa paginasi (`Paging 3` atau query terbatas untuk daftar tampilan).
+
+---
+
+## 7. Ringkasan Cakupan Pengujian Otomatis
+
+- **Sudah Dieksekusi & Lulus (CI Run `46475179501`, `11` unit test JVM):**
+  - `FinancialEngineTest.kt` (`5` tes): invarian double-entry IDR, refund/voided math, deteksi error rekonsiliasi, formatter IDR + sanitasi CSV, benchmark engine JVM `1k/10k/50k`.
+  - `PlanningAndSecurityUnitTest.kt` (`6` tes): M16 summary/siklus, M18 dana darurat, M19 forecast dasar, M21 debt payoff, `BackupCryptoManager` V3/V2 (`encodeDefaults = true`), dan ekspor CSV dasar.
+- **Tersedia di Repo tetapi Belum Pernah Dijalankan (`11` instrumentation test `androidTest/`, `NOT RUN`):**
+  - `FinoraDatabaseTest.kt` (`5` tes), `FinoraComposeUiTest.kt` (`2` tes), `FinoraWidgetAndNotificationTest.kt` (`3` tes), `FinoraAndroidPerformanceTest.kt` (`1` tes).
+- **Celah Cakupan Pengujian yang Hilang:**
+  - Tidak ada UI test untuk M03–M21 karena layarnya belum ada; tidak ada test `ScheduledBackupWorker` via `WorkManagerTestInitHelper`; tidak ada test `PinSecurityManager` / `BiometricAuthHelper`; tidak ada test `enableEdgeToEdge` / `WindowInsets.navigationBars` / font scale / landscape; tidak ada test `assembleRelease` (R8/ProGuard); dan tidak ada test launcher widget fisik / OS notification shade.
+
+---
+
+## 8. Rencana Remediasi Terprioritas (Menunggu Persetujuan)
+
+*Belum ada kode yang diubah. Implementasi baru akan dimulai setelah persetujuan eksplisit Anda.*
+
+- **Prioritas P0 — Perbaikan Fondasi Kritis, Navigasi, Keamanan & Integritas Data:**
+  1. Perbaiki `MainActivity` + `FloatingBottomNavigation`: aktifkan `enableEdgeToEdge()`, terapkan `WindowInsets.navigationBars` & `imePadding()`, pastikan `launchSingleTop = true` pada semua tab & `onQuickAdd`, atur target sentuh minimal `48.dp`, dan jadikan semua layar scrollable (`BUG-002`, `BUG-011`).
+  2. Terapkan gerbang otentikasi PIN & `BiometricAuthHelper` (`PinLockScreen` + auto-lock background) dan ikat `FLAG_SECURE` secara dinamis ke `AppSettingsEntity.screenshotPrivacyEnabled` + kontrol Settings (`BUG-003`, `BUG-004`).
+  3. Tambahkan `RoomDatabase.Callback` seeding `AppSettingsEntity`, kategori default Indonesia, dan `EmergencyFundConfigEntity` (`BUG-008`).
+  4. Perbaiki integritas `FinoraRepository` & `FinancialEngine`: UUID pada `editTransaction`, validasi `allowOverdraft`/status akun/refund parent, `markNetWorthSnapshotsStaleSince` di `markSubscriptionPaid`, SQL sum pada `syncAccountBalance`, cross-check utang di `runReconciliationAudit`, serta perbaikan logika `PlanningEngine.computeCashFlowForecast` hari ke-0/berulang (`BUG-007`, `BUG-012`, `BUG-013`, `BUG-015`).
+- **Prioritas P1 — Implementasi Lengkap UI Compose & Repository untuk Modul Inti (`M01–M15`):**
+  5. Lengkapi `FinoraRepository` & `FinoraDao` untuk CRUD penuh Akun/Rekonsiliasi, Kategori, Anggaran, Tabungan, Utang/Piutang, Transaksi Berulang, Pengingat, Pencarian Global, Snapshot Backup JSON penuh, Impor CSV/XLSX mapper, dan Analitik (`BUG-005`, `BUG-014`).
+  6. Bangun layar Jetpack Compose modular & responsif untuk `M01–M15` termasuk **formulir Tambah/Edit Dompet** nyata (`BUG-001`), formulir Transaksi/Refund/Transfer, Anggaran dinamis berbasis Room, Laporan + ekspor/impor SAF, Backup/Restore terenkripsi, Pencarian Global, dan Pengaturan Tema/Keamanan/Demo.
+- **Prioritas P2 — Modul Lanjutan (`M16–M21`) & Integrasi Native Android (`M22–M23` + Worker):**
+  7. Bangun layar Compose untuk `M16` Langganan, `M17` Kalender Finansial, `M18` Dana Darurat, `M19` Forecast, `M20` Net Worth History, dan `M21` Debt Payoff Planner (`BUG-005`).
+  8. Perbaiki `ScheduledBackupWorker` (snapshot lengkap + `FinoraApp` DB lookup tanpa argumen konstruktor ekstra), implementasikan evaluasi pengingat/tagihan pada `RecurringAndReminderWorker` + penjadwalan `WorkManager` + izin `POST_NOTIFICATIONS`, picu `FinoraWidgetUpdater.updateAllWidgets` dari mutasi data, dan tangani `EXTRA_QUICK_TX_TYPE` + `onNewIntent` di `MainActivity` (`BUG-006`, `BUG-009`, `BUG-010`).
+- **Prioritas P3 — Validasi Otomatis, Multi-Perangkat & Rilis:**
+  9. Perluas JVM unit tests dan Instrumentation tests (termasuk test WindowInsets, fontScale, layout kompak, `WorkManager`, dan PIN lock).
+  10. Jalankan `connectedDebugAndroidTest` di GitHub Actions emulator API 35 dan verifikasi multi-profil (kompak, standar, besar, 3-tombol, gestur, landscape, dark/light) serta uji instalasi APK di perangkat fisik.
+
+---
+
+### Catatan Koreksi Dokumentasi Hitungan Status (`M01–M23`)
+
+- **Koreksi Angka Ringkasan Audit:** Ringkasan naratif sebelumnya keliru menyebut `13 BUG FOUND` dan `10 NOT IMPLEMENTED`. Hasil verifikasi ulang baris demi baris terhadap matriks `M01–M23` pada Bagian 2 memastikan hitungan sebenarnya adalah:
+  - **`BUG FOUND`:** **14 modul** (`M01`, `M02`, `M03`, `M05`, `M09`, `M10`, `M11`, `M12`, `M13`, `M15`, `M16`, `M19`, `M22`, `M23`)
+  - **`NOT IMPLEMENTED`:** **9 modul** (`M04`, `M06`, `M07`, `M08`, `M14`, `M17`, `M18`, `M20`, `M21`)
+  - **`VERIFIED` / `PARTIALLY VERIFIED` / `NOT TESTED` / `BLOCKED`:** **0 modul** masing-masing
+  - **Total Keseluruhan:** **23 modul** (`14 + 9 = 23`), seluruh kode `M01–M23` terhitung tepat satu kali dan konsisten dengan matriks status.
+- **Status Workspace:** Hanya `FINORA_WALKTHROUGH.md` yang diperbarui tanpa menghapus atau mengubah riwayat sebelumnya; `0` perubahan pada kode aplikasi, Gradle, workflow, maupun konfigurasi, serta **belum di-commit atau di-push**. Menunggu persetujuan eksplisit Anda untuk memulai implementasi perbaikan.
