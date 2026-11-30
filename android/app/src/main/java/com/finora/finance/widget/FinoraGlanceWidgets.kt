@@ -22,11 +22,14 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.finora.finance.FinoraApp
 import com.finora.finance.MainActivity
+import com.finora.finance.data.local.FinoraDao
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
 import com.finora.finance.domain.model.TransactionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZonedDateTime
 
 object FinoraWidgetConstants {
     const val EXTRA_NAV_TARGET = "finora_nav_target"
@@ -41,7 +44,7 @@ private val TextMuted = ColorProvider(Color(0xFF94A3B8))
 private val IncomeEmerald = ColorProvider(Color(0xFF10B981))
 private val ExpenseRose = ColorProvider(Color(0xFFF43F5E))
 
-private data class WidgetSnapshotData(
+internal data class WidgetSnapshotData(
     val availableCash: Long,
     val netWorth: Long,
     val liabilities: Long,
@@ -53,9 +56,15 @@ private data class WidgetSnapshotData(
     val maskAmounts: Boolean
 )
 
-private suspend fun loadWidgetData(context: Context): WidgetSnapshotData = withContext(Dispatchers.IO) {
-    val db = (context.applicationContext as FinoraApp).database
-    val dao = db.dao()
+/**
+ * Pure Room-backed snapshot builder for widgets A-E.
+ * Uses current Asia/Jakarta calendar month, category budget scope when configured,
+ * refund deductions, and privacy masking when hideAmounts or pinEnabled is true.
+ */
+internal suspend fun buildWidgetSnapshotData(
+    dao: FinoraDao,
+    nowMillis: Long = System.currentTimeMillis()
+): WidgetSnapshotData {
     val settings = dao.getSettings()
     val mask = settings == null || settings.hideAmounts || settings.pinEnabled
     val accounts = dao.getAllAccounts()
@@ -66,27 +75,55 @@ private suspend fun loadWidgetData(context: Context): WidgetSnapshotData = withC
     val subs = dao.getAllSubscriptions()
 
     val pos = FinancialEngine.computeFinancialPosition(accounts, debts, entries)
-    val now = System.currentTimeMillis()
-    val thirtyDaysAgo = now - 30L * 24L * 3600L * 1000L
-    val period = FinancialEngine.computePeriodSummary(txs, thirtyDaysAgo, now)
-    val overallBudget = budgets.firstOrNull { it.isActive && it.categoryId == null } ?: budgets.firstOrNull { it.isActive }
+    val nowZdt: ZonedDateTime = Instant.ofEpochMilli(nowMillis).atZone(Formatters.JAKARTA_ZONE)
+    val monthStartMillis = nowZdt.withDayOfMonth(1)
+        .withHour(0).withMinute(0).withSecond(0).withNano(0)
+        .toInstant().toEpochMilli()
+
+    val period = FinancialEngine.computePeriodSummary(txs, monthStartMillis, nowMillis)
+    val overallBudget = budgets.firstOrNull { it.isActive && it.categoryId == null }
+        ?: budgets.firstOrNull { it.isActive }
+
+    val budgetSpent = if (overallBudget?.categoryId != null) {
+        var gross = 0L
+        var refunds = 0L
+        for (tx in txs) {
+            if (!FinancialEngine.isActive(tx)) continue
+            if (tx.dateMillis < monthStartMillis || tx.dateMillis > nowMillis) continue
+            if (tx.categoryId != overallBudget.categoryId) continue
+            when (tx.type) {
+                TransactionType.EXPENSE, TransactionType.DEBT_INTEREST_PAID -> gross += tx.amount
+                TransactionType.REFUND -> refunds += tx.amount
+                else -> Unit
+            }
+        }
+        (gross - refunds).coerceAtLeast(0L)
+    } else {
+        period.totalExpense
+    }
+
     val activeSubs = subs
         .filter { it.isActive }
         .sortedBy { it.nextDueMillis }
         .take(3)
         .map { it.name to "${Formatters.formatDateId(it.nextDueMillis)} · ${Formatters.formatIdr(it.amount, mask)}" }
 
-    WidgetSnapshotData(
+    return WidgetSnapshotData(
         availableCash = pos.totalAvailableCash,
         netWorth = pos.netWorth,
         liabilities = pos.totalLiabilities,
         monthIncome = period.totalIncome,
         monthExpense = period.totalExpense,
         budgetLimit = overallBudget?.limitAmount ?: 0L,
-        budgetSpent = period.totalExpense,
+        budgetSpent = budgetSpent,
         upcomingBills = activeSubs,
         maskAmounts = mask
     )
+}
+
+private suspend fun loadWidgetData(context: Context): WidgetSnapshotData = withContext(Dispatchers.IO) {
+    val db = (context.applicationContext as FinoraApp).database
+    buildWidgetSnapshotData(db.dao())
 }
 
 private fun launchAppIntent(context: Context, targetRoute: String, quickType: String? = null): Intent =
@@ -106,11 +143,30 @@ object FinoraWidgetUpdater {
     }
 }
 
+@Composable
+private fun WidgetErrorContent(context: Context, title: String) {
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(BgNavy)
+            .padding(14.dp)
+            .clickable(actionStartActivity(launchAppIntent(context, "home"))),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = TextStyle(color = TextMuted, fontSize = 11.sp))
+        Spacer(GlanceModifier.height(4.dp))
+        Text("Ketuk untuk membuka FINORA", style = TextStyle(color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+    }
+}
+
 // Widget A: Balance Overview
 class BalanceOverviewWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
-        provideContent { BalanceOverviewContent(context, data) }
+        val data = runCatching { loadWidgetData(context) }.getOrNull()
+        provideContent {
+            if (data != null) BalanceOverviewContent(context, data)
+            else WidgetErrorContent(context, "FINORA · Saldo Tersedia")
+        }
     }
 }
 
@@ -148,8 +204,12 @@ class BalanceOverviewWidgetReceiver : GlanceAppWidgetReceiver() {
 // Widget B: Monthly Budget
 class MonthlyBudgetWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
+        val data = runCatching { loadWidgetData(context) }.getOrNull()
         provideContent {
+            if (data == null) {
+                WidgetErrorContent(context, "FINORA · Anggaran Bulanan")
+                return@provideContent
+            }
             val pct = if (data.budgetLimit > 0L) ((data.budgetSpent * 100L) / data.budgetLimit) else 0L
             Column(
                 modifier = GlanceModifier
@@ -233,8 +293,12 @@ class QuickActionsWidgetReceiver : GlanceAppWidgetReceiver() {
 // Widget D: Upcoming Bills
 class UpcomingBillsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
+        val data = runCatching { loadWidgetData(context) }.getOrNull()
         provideContent {
+            if (data == null) {
+                WidgetErrorContent(context, "FINORA · Tagihan Mendatang")
+                return@provideContent
+            }
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -266,8 +330,12 @@ class UpcomingBillsWidgetReceiver : GlanceAppWidgetReceiver() {
 // Widget E: Financial Snapshot
 class FinancialSnapshotWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = loadWidgetData(context)
+        val data = runCatching { loadWidgetData(context) }.getOrNull()
         provideContent {
+            if (data == null) {
+                WidgetErrorContent(context, "FINORA · Ringkasan Finansial")
+                return@provideContent
+            }
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
@@ -278,8 +346,8 @@ class FinancialSnapshotWidget : GlanceAppWidget() {
                 Text("FINORA · Ringkasan Finansial", style = TextStyle(color = TextMuted, fontSize = 11.sp))
                 Spacer(GlanceModifier.height(6.dp))
                 SnapshotRow("Saldo Kas", Formatters.formatIdr(data.availableCash, data.maskAmounts), TextWhite)
-                SnapshotRow("Masuk 30 Hr", Formatters.formatIdr(data.monthIncome, data.maskAmounts, true), IncomeEmerald)
-                SnapshotRow("Keluar 30 Hr", Formatters.formatIdr(-data.monthExpense, data.maskAmounts), ExpenseRose)
+                SnapshotRow("Masuk Bulan Ini", Formatters.formatIdr(data.monthIncome, data.maskAmounts, true), IncomeEmerald)
+                SnapshotRow("Keluar Bulan Ini", Formatters.formatIdr(-data.monthExpense, data.maskAmounts), ExpenseRose)
                 SnapshotRow("Liabilitas", Formatters.formatIdr(data.liabilities, data.maskAmounts), TextMuted)
             }
         }

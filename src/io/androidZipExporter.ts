@@ -1,7 +1,12 @@
 import JSZip from 'jszip';
 
-const androidRawFiles = import.meta.glob('/android/**/*', {
+const androidRawFiles = import.meta.glob(['/android/**/*', '!/android/**/*.jar'], {
   query: '?raw',
+  import: 'default',
+});
+
+const androidBinaryUrls = import.meta.glob('/android/**/*.jar', {
+  query: '?url',
   import: 'default',
 });
 
@@ -11,12 +16,19 @@ const androidRawFiles = import.meta.glob('/android/**/*', {
  */
 export async function downloadAndroidSourceZip(): Promise<void> {
   const zip = new JSZip();
-  const entries = Object.entries(androidRawFiles);
 
-  for (const [path, loader] of entries) {
+  for (const [path, loader] of Object.entries(androidRawFiles)) {
     const content = (await loader()) as string;
     const relativePath = path.replace(/^\/android\//, 'FINORA-Android/');
     zip.file(relativePath, content);
+  }
+
+  for (const [path, loader] of Object.entries(androidBinaryUrls)) {
+    const url = (await loader()) as string;
+    const res = await fetch(url);
+    const buf = await res.arrayBuffer();
+    const relativePath = path.replace(/^\/android\//, 'FINORA-Android/');
+    zip.file(relativePath, buf);
   }
 
   const blob = await zip.generateAsync({ type: 'blob' });

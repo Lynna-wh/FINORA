@@ -121,3 +121,229 @@ cd android
 ./gradlew assembleDebug
 ./gradlew testDebugUnitTest
 ```
+
+---
+
+# FINORA v1.1 — PHASE 1 REPOSITORY READINESS & WINDOWS VALIDATION PREPARATION
+
+**Status Tahap:** Siap Validasi Windows (`READY FOR WINDOWS VALIDATION` — eksekusi build/APK/instrumentation `BLOCKED` di kontainer Debian)  
+**Commit Baseline Terakhir:** `458d434` (`branch main`, remote `https://github.com/Lynna-wh/FINORA.git`)  
+**Status Git Saat Ini:** Perubahan persiapan Phase 1 sengaja dibiarkan *uncommitted* di working tree untuk ditinjau terlebih dahulu.
+
+---
+
+## 1. Temuan Audit Awal (`458d434`) & Perbaikan Kritis Sebelum Build Windows
+
+1. **Lingkungan Kontainer Bukan Windows:** Kontainer berjalan pada `Debian GNU/Linux 12 (bookworm, x86_64)` dengan ruang disk `378 GB`, tanpa `java`, `javac`, `gradle`, `adb`, `emulator`, maupun Android SDK (`ANDROID_HOME`/`ANDROID_SDK_ROOT` kosong). Tidak ada SDK/JDK yang diinstal di sandbox ini.
+2. **Gradle Wrapper Sebelumnya Defektif:** `android/gradlew` dan `android/gradlew.bat` berupa *stub* yang menuntut instalasi Gradle global, sementara `android/gradle/wrapper/gradle-wrapper.jar` tidak ada.
+3. **Cacat Kompilasi / Logika Native Android yang Ditemukan & Diperbaiki:**
+   - **Dependensi Hilang (`FinoraWorkers.kt`):** `ScheduledBackupWorker` mengimpor `androidx.documentfile.provider.DocumentFile`, tetapi `androidx.documentfile:documentfile` belum terdaftar di `libs.versions.toml` dan `app/build.gradle.kts` (`documentfile = "1.0.1"` ditambahkan).
+   - **Unit Test Lama Patah (`FinancialEngineTest.kt`):** Sebelumnya memanggil `XlsxImporter.sanitizeCellText(...)` yang tidak ada di `DocumentExporters.kt` (metode yang benar adalah `CsvExporterImporter.sanitizeFormulaText(...)`). Sudah diperbaiki dan diperluas.
+   - **Ketidakcocokan Versi Backup (`SecurityManagers.kt`):** `BackupEnvelope` masih ber-default `schemaVersion = 2` (`appVersion = "2.0.0"`) dan menolak `schemaVersion > 2`. Diperbarui menjadi `schemaVersion = 3`, `appVersion = "1.1.0"`, dan `validateAndDecrypt` menerima `1..3` demi kompatibilitas mundur.
+   - **Cakupan Widget Anggaran & Penanganan Error (`FinoraGlanceWidgets.kt`):** `loadWidgetData()` sebelumnya menghitung `budgetSpent` dari 30 hari terakhir lintas semua kategori, bukan bulan kalender `Asia/Jakarta` berjalan dan filter `overallBudget.categoryId`. Kini diekstrak ke `buildWidgetSnapshotData(dao, nowMillis)` dengan filter bulan berjalan + kategori + pengurangan `REFUND`, serta `WidgetErrorContent` fallback bila pembacaan DB gagal.
+   - **Testabilitas Aksi Notifikasi (`NotificationActionReceiver.kt`):** Logika aksi diekstrak menjadi fungsi deterministik `executeNotificationAction(...)` tanpa mengubah perilaku keamanan `PendingIntent` (`exported="false"`, pembatasan PIN lock, anti-duplikasi siklus, tunda 24 jam).
+   - **Ekspor ZIP Sumber Android (`src/io/androidZipExporter.ts`):** Glob `?raw` kini mengecualikan `!/android/**/*.jar` dan membundel `.jar` biner secara utuh melalui `?url` + `fetch().arrayBuffer()`, sehingga `gradle-wrapper.jar` tidak korup saat diunduh dari pratinjau web.
+4. **Direktori Skema Room Belum Terbentuk:** `android/app/schemas/` belum ada karena kompilasi KSP (`room.schemaLocation`) belum pernah dijalankan; direktori akan otomatis dihasilkan pada run pertama `assembleDebug` di Windows.
+
+---
+
+## 2. Bukti Perbaikan Gradle 8.9 Wrapper
+
+Distribusi resmi `gradle-8.9-bin.zip` diunduh ke direktori sementara `/tmp/gradle_check`, diverifikasi checksum SHA-256 resminya (`d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab` cocok dengan `.sha256`), lalu wrapper resmi diekstrak dan direktori sementara dihapus bersih:
+
+| Berkas | Ukuran | Izin / Format Baris | SHA-256 Terverifikasi | Catatan Verifikasi |
+| :--- | ---: | :--- | :--- | :--- |
+| `android/gradle/wrapper/gradle-wrapper.jar` | `43.504` byte | Binary JAR | `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17` | Diekstrak dari `gradle-8.9-bin.zip`; `unzip -tq` bebas error |
+| `android/gradlew` | `8.784` byte | `chmod 755`, LF | `9cbbb4d68ff7fb5211c4d58f598ac9d8664c05fdcd1e5f59b7f2c3ac1ee00af0` | Skrip Unix resmi Gradle 8.9; `sh -n` valid |
+| `android/gradlew.bat` | `2.988` byte | CRLF (95 baris) | `0185617ab5c6acf9cefc39d786a8193cae26f351ef09de5986aafa70f3a475d2` | Skrip batch Windows resmi memanggil `GradleWrapperMain` |
+| `android/gradle/wrapper/gradle-wrapper.properties` | `337` byte | UTF-8 | `gradle-8.9-bin.zip` + `distributionSha256Sum` | Verifikasi integritas unduhan otomatis aktif tanpa Gradle global |
+
+---
+
+## 3. Matriks Kelengkapan Native Android `M01–M23` (Audit Jujur)
+
+*Catatan penting: Pratinjau Web (`src/`) sudah mengimplementasikan UI lengkap 23 modul, namun kode sumber native Compose Android (`MainActivity.kt`) saat ini baru menyediakan kerangka 6 rute navigasi. Tabel di bawah melaporkan kondisi riil kode sumber `android/` saat ini.*
+
+| Kode | Modul | Status Native Android | Lapisan Tersedia (`Domain / DAO / Repo / Compose UI`) | Celah Jujur yang Tersisa pada Native Android |
+| :--- | :--- | :--- | :--- | :--- |
+| **M01** | Beranda / Dashboard | `PARTIAL` | `FinoraViewModel`, `BalanceCard`, `FinanceSummaryCard`, daftar 10 transaksi terakhir pada rute `"home"`. | Belum menampilkan ringkasan pemasukan/pengeluaran bulan ini, kartu tagihan M16, atau progres dana darurat M18 di layar Compose `"home"`. |
+| **M02** | Transaksi & Buku Besar | `PARTIAL` | `FinancialEngine` double-entry lengkap, `FinoraRepository` (`recordTransaction`, `editTransaction` reversal, `deleteTransaction`, `recordRefund`), Room `TransactionEntity` + `LedgerEntryEntity`. | Rute Compose `"transactions"` baru menampilkan jumlah transaksi dan tombol kosong `"Buat Akun Dompet Utama"`; formulir input, edit, filter, hapus, dan UI refund belum dibuat (`UI_MISSING`). |
+| **M03** | Akun & Dompet | `PARTIAL` | `AccountEntity`, `createAccount`, validasi overdraft, sinkronisasi saldo dari buku besar, tombol buat dompet utama saat kosong. | Layar pengelolaan multi-dompet, transfer antar akun, arsip, dan edit akun Compose belum dibuat (`UI_MISSING`). |
+| **M04** | Kategori & Subkategori | `PARTIAL` | `CategoryEntity`, `observeCategories`, `insertCategories` di DAO. | Belum ada seeder default kategori Indonesia di `FinoraDatabase.Callback` maupun layar CRUD kategori Compose (`UI_MISSING`). |
+| **M05** | Anggaran | `PARTIAL` | `BudgetEntity`, `BudgetPeriodEntity`, `computeBudgetRemainingAndUtilizationBps`, komponen `BudgetGauge`, Widget B. | Rute Compose `"budget"` masih memanggil `BudgetGauge(totalSpent = 0L, monthlyLimit = 0L, segments = emptyList())` tanpa form/binding anggaran dinamis. |
+| **M06** | Tabungan | `PARTIAL` | `SavingsGoalEntity`, `SavingsContributionEntity`, aturan alokasi virtual vs transfer akun di `FinancialEngine`, `FinoraViewModel.savingsGoals`. | Layar Compose daftar target & setoran tabungan belum dibuat (`UI_MISSING`). |
+| **M07** | Utang & Piutang | `DOMAIN_ONLY` | `DebtEntity`, `DebtPaymentEntity`, pemisahan pokok vs bunga (`DEBT_BORROW`, `DEBT_REPAY_PRINCIPAL`, `DEBT_INTEREST_PAID`, `DEBT_LEND`, `RECEIVABLE_*`) di `FinancialEngine`. | Layar Compose & alur pencatatan pembayaran utang/piutang belum dibuat (`UI_MISSING`). |
+| **M08** | Analitik | `NOT_IMPLEMENTED` | Hanya model `CategoryBreakdownItem` dan komponen `BudgetGauge`. | Kalkulator tren 6 bulan, agregasi kategori native Kotlin, dan layar Compose analitik belum diimplementasikan. |
+| **M09** | Laporan Keuangan | `PARTIAL` | `FinancialEngine.computePeriodSummary` (termasuk pengurangan `REFUND`), `PdfReportGenerator` (`android.graphics.pdf.PdfDocument`). | Rute Compose `"reports"` masih stub judul saja tanpa pemilih periode atau tombol unduh PDF. |
+| **M10** | Impor & Ekspor | `DOMAIN_ONLY` | `CsvExporterImporter` (sanitasi formula), `XlsxExporter`, `XlsxImporter` (OpenXML `XmlPullParser`), teruji di `FinoraDatabaseTest`. | Pemilih berkas SAF (`ActivityResultContracts`) dan layar Compose impor/ekspor belum dibuat (`UI_MISSING`). |
+| **M11** | Cadangan & Pulihkan | `DOMAIN_ONLY` | `BackupEnvelope` v3, `BackupCryptoManager` (`AES-256-GCM` + `PBKDF2` + `SHA-256`), `BackupMetadataEntity`, `ScheduledBackupWorker`. | Serialisasi snapshot JSON penuh & layar Compose backup/restore belum dibuat (`UI_MISSING`). |
+| **M12** | Keamanan & Privasi | `PARTIAL` | `FLAG_SECURE` di `MainActivity`, `PinSecurityManager` (PBKDF2 + cooldown + `EncryptedSharedPreferences`), `BiometricAuthHelper`, toggle sembunyikan nominal. | Layar Compose lockscreen PIN/biometrik dan pengaturan keamanan belum dibuat (`UI_MISSING`). |
+| **M13** | Notifikasi & Pengingat | `DOMAIN_ONLY` | `ReminderEntity`, `RecurringTransactionEntity`, `RecurringAndReminderWorker` (`finora_reminders` channel + notifikasi aksi). | Jadwal periodik WorkManager & layar daftar pengingat Compose belum dibuat (`UI_MISSING`). |
+| **M14** | Pencarian Global | `NOT_IMPLEMENTED` | Belum ada di native Kotlin (baru tersedia pada `src/` Web). | Belum ada engine pencarian lintas tabel maupun dialog pencarian global Compose. |
+| **M15** | Pengaturan & Onboarding | `PARTIAL` | `AppSettingsEntity`, `FinoraTheme` (dark/light tokens), `FinoraRoot` NavHost, rute `"settings"` stub judul. | Alur onboarding, pilihan tema, isolasi data demo, dan UI rekonsiliasi Compose belum dibuat (`UI_MISSING`). |
+| **M16** | Subscription & Bill Manager | `PARTIAL` | Entitas lengkap (`SubscriptionBillEntity`, `PriceHistory`, `Payment`), `PlanningEngine` (siklus, normalisasi, ringkasan), `FinoraRepository` (`markSubscriptionPaid` idempoten, `snooze`). | Rute Compose `"subscriptions"` masih stub judul saja tanpa daftar atau form tagihan. |
+| **M17** | Financial Calendar | `PARTIAL` | `CalendarCustomEventEntity` & DAO `observeCalendarCustomEvents` / `upsertCalendarCustomEvent`. | Agregator 6 sumber kalender native Kotlin dan UI kalender Compose belum dibuat (`NOT_IMPLEMENTED` untuk kalkulator & UI). |
+| **M18** | Emergency Fund Planner | `DOMAIN_ONLY` | `EmergencyFundConfigEntity`, DAO, `PlanningEngine.computeEmergencyFundStatus` (filter esensial + `REFUND` + ETA). | Layar konfigurasi & status dana darurat Compose belum dibuat (`UI_MISSING`). |
+| **M19** | Cash Flow Forecast | `DOMAIN_ONLY` | `PlanningEngine.computeCashFlowForecast` (proyeksi 7/30/60/90 hari, kecualikan transfer, peringatan defisit). | Grafik proyeksi & slider skenario Compose belum dibuat (`UI_MISSING`). |
+| **M20** | Net Worth History | `PARTIAL` | `NetWorthSnapshotEntity`, DAO, `FinoraRepository.captureNetWorthSnapshot`, invalidasi *stale* saat mutasi *backdated*. | Kalkulator rekonstruksi historis & grafik Compose belum dibuat (`UI_MISSING`). |
+| **M21** | Debt Payoff Planner | `DOMAIN_ONLY` | `PlanningEngine.simulateDebtPayoffPlan` (`SNOWBALL`, `AVALANCHE`, `CUSTOM`, *read-only* terhadap buku besar). | Simulator strategi utang Compose belum dibuat (`UI_MISSING`). |
+| **M22** | Home Screen Widgets (A–E) | `PARTIAL` / `BLOCKED` | 5 `GlanceAppWidget` + `GlanceAppWidgetReceiver`, 5 XML `widget_*_info.xml`, manifes `APPWIDGET_UPDATE`, `buildWidgetSnapshotData` (terkoreksi bulan berjalan & kategori), deep link rute `MainActivity`. | Belum dapat dirender & disematkan di Home Screen karena tidak ada Android SDK/emulator di Debian (`BLOCKED` runtime). |
+| **M23** | Notification Actions (`PendingIntent`) | `PARTIAL` / `BLOCKED` | `NotificationActionReceiver` (`exported="false"`), `PendingIntent.FLAG_IMMUTABLE`, `executeNotificationAction` (PIN guard, bayar idempoten, tunda 24 jam, catat pembayaran), `showBillNotificationWithActions`. | Belum dapat diuji lewat ketukan bilah notifikasi OS Android karena tidak ada Android SDK/device (`BLOCKED` runtime). |
+
+---
+
+## 4. Matriks Cakupan Uji & Rincian Berkas Tes yang Disiapkan
+
+### A. Matriks Jenis Pengujian
+
+| Lapisan | Berkas Tes | Fokus Verifikasi | Eksekusi Target (Windows) |
+| :--- | :--- | :--- | :--- |
+| JVM Unit Test | `app/src/test/java/com/finora/finance/FinancialEngineTest.kt` | Invarian double-entry `Long`, transfer, tabungan virtual, utang/piutang, `REFUND`, deteksi anomali rekonsiliasi, formatter IDR, sanitasi formula CSV, benchmark JVM `1k/10k/50k` | `.\gradlew.bat testDebugUnitTest` |
+| JVM Unit Test | `app/src/test/java/com/finora/finance/PlanningAndSecurityUnitTest.kt` | Kalkulator M16, M18, M19, M21 (*non-mutating*), `BackupCryptoManager` AES-256-GCM v2 & v3 + tolak passphrase salah/checksum rusak, ekspor CSV | `.\gradlew.bat testDebugUnitTest` |
+| Instrumentation (Room/IO) | `app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt` | CRUD Room v3, `ForeignKey.RESTRICT`, indeks unik `postingKey`, edit reversal atomik, over-refund guard, `delete` bebas orphan, **round-trip XLSX & tolak file korup**, migrasi `v1 -> v2 -> v3`, `PRAGMA integrity_check` | `.\gradlew.bat connectedDebugAndroidTest` |
+| Instrumentation (Compose UI) | `app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` | Peluncuran `MainActivity`, toggle privasi `Sembunyikan/Tampilkan`, navigasi bawah 5 tab + `Catat Cepat`, pembuatan `"Dompet Utama"` tersimpan ke Room, rotasi/recreate Activity | `.\gradlew.bat connectedDebugAndroidTest` |
+| Instrumentation (Widget & Notifikasi) | `app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` | Registrasi manifes 5 Widget A–E di `AppWidgetManager`, konsistensi data `buildWidgetSnapshotData` (bulan Jakarta, kategori, refund, masking PIN/privasi), kanal notifikasi `finora_reminders`, `executeNotificationAction` (PIN lock defer, bayar idempoten, tunda 24 jam) | `.\gradlew.bat connectedDebugAndroidTest` |
+| Instrumentation (Performa Android) | `app/src/androidTest/java/com/finora/finance/FinoraAndroidPerformanceTest.kt` | Batch insert Room + query + perhitungan ringkasan/posisi + forecast 30 hari di SQLite Android pada skala `1.000`, `10.000`, dan `50.000` transaksi (`Logcat FINORA_PERF`) | `.\gradlew.bat connectedDebugAndroidTest` |
+
+### B. Tes yang Belum / Tidak Dapat Diotomatiskan Penuh di Luar Device/Launcher Fisik
+1. **Penyematan & Rendering Visual Jetpack Glance di Launcher (`AppWidgetHost`):** `FinoraWidgetAndNotificationTest` memverifikasi pendaftaran `AppWidgetProviderInfo` di `AppWidgetManager` serta kebenaran kalkulasi snapshot Room + masker privasi, tetapi penyematan widget ke layar utama launcher dan verifikasi visual piksel 5 ukuran widget memerlukan pemasangan manual pada emulator/perangkat Android di Windows.
+2. **Ketukan Tombol Aksi pada Bilah Notifikasi Sistem OS (`Notification Shade`):** `FinoraWidgetAndNotificationTest` menguji `PendingIntent` builder, kanal notifikasi, dan `executeNotificationAction()` secara deterministik; pemicuan ketukan fisik pada baki notifikasi OS Android dan otentikasi runtime `POST_NOTIFICATIONS` Android 13+ diuji manual di emulator/perangkat.
+3. **Room `MigrationTestHelper` Berbasis Berkas JSON Skema:** Karena direktori `android/app/schemas/` belum ter-generate hingga KSP dijalankan di Windows, `FinoraDatabaseTest` menguji `MIGRATION_1_2` dan `MIGRATION_2_3` langsung melalui `FrameworkSQLiteOpenHelperFactory` + `PRAGMA integrity_check`.
+
+---
+
+## 5. Cara Menjalankan Validasi Windows & Dependensi yang Dibutuhkan
+
+### Dependensi Wajib pada Mesin Windows Anda
+1. **JDK 17** (Eclipse Temurin / Microsoft Build of OpenJDK 17), dengan `JAVA_HOME` terarah ke folder JDK 17 dan `java` berada di `PATH`.
+2. **Android SDK** (`ANDROID_HOME` / `ANDROID_SDK_ROOT` aktif), berisi minimal:
+   - `platforms\android-35`
+   - `build-tools` (mis. `35.0.0`)
+   - `platform-tools` (`adb.exe`)
+3. *(Opsional untuk tes instrumentation)* Satu perangkat Android fisik (USB Debugging aktif) atau Android Emulator (disarankan API 34/35).
+
+### Skrip Otomatis Aman (`android\validate-windows.ps1`)
+Skrip ini **tidak** menginstal perangkat lunak, **tidak** mengubah environment system, dan **tidak** menjalankan perintah Git. Semua log disimpan per stempel waktu ke `android\validation-logs\<timestamp>\`:
+
+```powershell
+# 1. Masuk ke root repositori FINORA di Windows, lalu jalankan:
+powershell -ExecutionPolicy Bypass -File .\android\validate-windows.ps1
+
+# Atau lewati connectedDebugAndroidTest jika belum menyalakan emulator:
+powershell -ExecutionPolicy Bypass -File .\android\validate-windows.ps1 -SkipConnectedTests
+```
+
+Atau jalankan manual satu per satu dari direktori `android\`:
+
+```bat
+cd android
+.\gradlew.bat --version --no-daemon
+.\gradlew.bat projects --no-daemon
+.\gradlew.bat assembleDebug --no-daemon --stacktrace
+.\gradlew.bat testDebugUnitTest --no-daemon --stacktrace
+adb devices -l
+.\gradlew.bat connectedDebugAndroidTest --no-daemon --stacktrace
+```
+
+---
+
+## 6. Sisa Hambatan & Status Jujur Gerbang Validasi (Gate A–D)
+
+| Gerbang | Ruang Lingkup | Status Saat Ini | Alasan Status |
+| :--- | :--- | :--- | :--- |
+| **Gate A** | Gradle wrapper, `assembleDebug`, verifikasi `app-debug.apk` & SHA-256 | `BLOCKED` | Menunggu eksekusi di Windows dengan JDK 17 & Android SDK Platform 35. |
+| **Gate B** | Unit test JVM (`testDebugUnitTest`) & Instrumentation (`connectedDebugAndroidTest`) | `BLOCKED` | Belum dieksekusi karena JVM/JDK 17 & ADB/emulator tidak tersedia di kontainer Debian. |
+| **Gate C** | Widget Home Screen A–E & Aksi Notifikasi `PendingIntent` pada OS Android | `BLOCKED` | Membutuhkan emulator/perangkat Android API 26–35 untuk penyematan launcher dan bilah notifikasi. |
+| **Gate D** | Kelengkapan UI native Compose seluruh 23 modul (`M01–M23`) | `PARTIAL` / `BLOCKED` | Inti domain, repository, Room v3, widget, dan worker sudah ada, tetapi layar Compose interaktif untuk modul selain dasar `"home"`/`"transactions"` masih banyak berstatus `UI_MISSING`/`PARTIAL` (dijadwalkan setelah Gate A–C tervalidasi). |
+
+---
+
+# FINORA v1.1 — PHASE 2 WINDOWS BUILD, FIRST APK GENERATION & REAL DEVICE VALIDATION
+
+**Status Eksekusi Phase 2 di Workspace Ini:** `BLOCKED` (Lingkungan runtime adalah kontainer `Debian GNU/Linux 12 x86_64`, bukan Windows; JDK 17, Gradle, Android SDK `android-35`, `build-tools 35.0.0`, `adb`, dan emulator/perangkat fisik tidak tersedia).  
+**Commit Baseline:** `458d434` (`branch main`, remote `https://github.com/Lynna-wh/FINORA.git`, perubahan Phase 1 & Phase 2 tetap *uncommitted*).
+
+## 1. Hasil Preflight & Validasi Statis di Sandbox Debian
+- **OS & Toolchain:** `Linux localhost 4.19.0-gvisor x86_64 (Debian GNU/Linux 12)` — `java`, `javac`, `gradle`, `adb`, `emulator`, `sdkmanager`, `aapt2`, `apkanalyzer`, `pwsh`, `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT` seluruhnya **tidak ditemukan**. Tidak ada toolchain palsu yang diinstal.
+- **Artefak APK Saat Ini:** **0 berkas `.apk`** ditemukan di repositori (`assembleDebug` belum dapat dijalankan di Debian).
+- **Verifikasi Statis yang Berhasil Dijalankan:**
+  - `android/gradle/wrapper/gradle-wrapper.jar` (`43.504` byte, SHA-256 `49849512...`): diverifikasi via Python `zipfile` memiliki `33` entri termasuk `org/gradle/wrapper/GradleWrapperMain.class` dan seluruh CRC lolos tanpa korup.
+  - `android/gradlew` (`9cbbb4d6...`), `android/gradlew.bat` (`0185617a...`), dan `android/gradle/wrapper/gradle-wrapper.properties` (`40ad196c...`) utuh untuk Gradle 8.9 dengan `distributionSha256Sum` terkonfigurasi.
+  - **8 berkas XML** Android (`AndroidManifest.xml`, `strings.xml`, `themes.xml`, dan 5 berkas `res/xml/widget_*_info.xml`) lolos parsing XML tanpa error.
+- **Penyempurnaan Skrip `android/validate-windows.ps1`:**
+  - Menambahkan validasi eksplisit direktori `JAVA_HOME\bin\java.exe`, daftar platform terpasang, serta pemeriksaan `build-tools\35.0.0` bersama `platforms\android-35`.
+  - Menambahkan pencatatan `adb version` dan properti perangkat (`ro.product.model`, `ro.build.version.release`, `ro.build.version.sdk`) saat perangkat terhubung.
+  - Menambahkan verifikasi APK pasca-`assembleDebug`: ukuran non-nol, stempel waktu `LastWriteTimeUtc`, checksum SHA-256, serta pemeriksaan metadata (`com.finora.finance`, `versionCode='2'`, `versionName='1.1.0'`) melalui `aapt2.exe dump badging` bila tersedia.
+  - Lolos pemeriksaan statis PowerShell (`validate-windows.ps1`: kurung/tanda kurung seimbang, bebas path keliru `.\gradlew\.bat`, bebas perintah destruktif atau mutasi sistem).
+
+## 2. Langkah Eksekusi Wajib di Mesin Windows Anda
+
+Dari folder root repositori `FINORA` pada Windows PowerShell (dengan **JDK 17** dan **Android SDK Platform 35 + Build Tools 35.0.0** terpasang):
+
+```powershell
+# 1. Jalankan validasi penuh (build APK + unit test + instrumentation test bila device/emulator terhubung):
+powershell -ExecutionPolicy Bypass -File .\android\validate-windows.ps1
+
+# 2. Atau lewati instrumentation test sementara jika belum menyambungkan perangkat/emulator:
+powershell -ExecutionPolicy Bypass -File .\android\validate-windows.ps1 -SkipConnectedTests
+```
+
+Jika ingin menjalankan langkah manual di dalam folder `android\`:
+
+```bat
+cd android
+.\gradlew.bat --version --no-daemon
+.\gradlew.bat projects --no-daemon
+.\gradlew.bat assembleDebug --no-daemon --stacktrace
+.\gradlew.bat testDebugUnitTest --no-daemon --stacktrace
+adb devices -l
+.\gradlew.bat connectedDebugAndroidTest --no-daemon --stacktrace
+```
+
+Setelah selesai di Windows, periksa laporan di `android\validation-logs\<timestamp>\SUMMARY.txt`, serta hasil APK di `android\app\build\outputs\apk\debug\app-debug.apk`.
+
+---
+
+# FINORA v1.1 — PHASE 2 GITHUB ACTIONS CLOUD BUILD & APK DELIVERY
+
+**Status Eksekusi Cloud Build Saat Ini:** `BLOCKED` (Workflow `.github/workflows/android-build.yml` telah disiapkan di workspace lokal, tetapi **belum di-commit / di-push ke `origin/main`** sesuai gerbang persetujuan GitHub dan karena workspace ini tidak menyimpan kredensial otentikasi push GitHub; selain itu, `origin/main` jarak jauh saat ini masih berada pada `99b25b9` dengan `0` workflow).
+
+## 1. Spesifikasi Workflow CI/CD yang Disiapkan
+- **Berkas Workflow:** `.github/workflows/android-build.yml`
+- **GitHub Runner OS (Target):** `ubuntu-latest`
+- **JDK Version (Target):** Eclipse Temurin JDK `17` (`actions/setup-java@v4`)
+- **Android SDK Version (Target):** `platforms;android-35`, `build-tools;35.0.0`, `platform-tools` (`android-actions/setup-android@v3`)
+- **Gradle Version:** `8.9` (menggunakan `android/gradlew` dengan verifikasi SHA-256 `gradle-wrapper.jar` = `49849512...`)
+- **Pemicu & Izin Keamanan:** `workflow_dispatch` saja (opsi input `run_instrumentation`, default `false`) dengan `permissions: contents: read`.
+- **Perintah Build Target:**
+  - `cd android && ./gradlew --version --no-daemon`
+  - `cd android && ./gradlew projects --no-daemon`
+  - `cd android && ./gradlew assembleDebug --no-daemon --stacktrace`
+  - `cd android && ./gradlew testDebugUnitTest --no-daemon --stacktrace`
+- **Strategi Instrumentation (Terpisah & Tidak Memblokir APK):** Job kedua `instrumentation-emulator` hanya berjalan ketika `workflow_dispatch` dipicu dengan `run_instrumentation=true`, memeriksa `/dev/kvm`, lalu menjalankan `reactivecircus/android-emulator-runner@v2` (API `35`, `google_apis`, `x86_64`) dan `./gradlew connectedDebugAndroidTest --no-daemon --stacktrace`.
+
+## 2. Hasil Eksekusi Teramati Saat Ini (Jujur — Tanpa Rekayasa)
+- **Workflow Run ID & URL:** `NOT RUN` (belum ada workflow yang ter-push/ter-dispatch di `https://github.com/Lynna-wh/FINORA/actions`).
+- **Hasil Unit Test Android (`testDebugUnitTest`):** `NOT RUN` (menunggu eksekusi GitHub Actions `ubuntu-latest`).
+- **Hasil Instrumentation Test (`connectedDebugAndroidTest`):** `NOT RUN` / `BLOCKED` (menunggu workflow dipicu dengan `run_instrumentation=true` dan ketersediaan `/dev/kvm`).
+- **Metadata APK, SHA-256, & Upload Artefak (`FINORA-v1.1-debug-apk`):** `NOT VERIFIED / NOT UPLOADED YET` (target isi artefak: `app-debug.apk`, `SHA256SUMS.txt`, `build-summary.txt`, retensi `30` hari).
+
+## 3. Hambatan Saat Ini & Gerbang Keluar Phase 2 (Exit Gates)
+1. **Gerbang Persetujuan Commit & Push:** Seluruh perubahan Phase 1 & Phase 2 belum di-commit (`HEAD` lokal masih `458d434`) dan repositori jarak jauh `origin/main` berada pada commit awal terpisah `99b25b9`.
+2. **Kredensial Push GitHub:** Kontainer AI ini tidak memiliki `GITHUB_TOKEN`, `GH_TOKEN`, CLI `gh`, `~/.git-credentials`, maupun SSH key untuk menulis ke GitHub.
+
+| Gate | Cakupan | Status | Bukti |
+| :--- | :--- | :--- | :--- |
+| **Gate A** | Verifikasi Repositori & Gradle 8.9 Wrapper | `PASS` | `gradlew`, `gradlew.bat`, `gradle-wrapper.jar` (`49849512...`), `gradle-wrapper.properties` terverifikasi lengkap. |
+| **Gate B** | Build Android di GitHub Actions (`assembleDebug`) | `BLOCKED` | Workflow `.github/workflows/android-build.yml` siap, menunggu persetujuan commit/push & trigger `workflow_dispatch`. |
+| **Gate C** | Eksekusi Unit Test JVM (`testDebugUnitTest`) | `BLOCKED` | Menunggu eksekusi job `build-and-unit-test` di `ubuntu-latest`. |
+| **Gate D** | Generasi APK & Pengiriman Artefak (`FINORA-v1.1-debug-apk`) | `BLOCKED` | Menunggu selesainya `assembleDebug`, verifikasi `aapt2` (`com.finora.finance`, `v1.1.0`, `versionCode=2`), & `actions/upload-artifact@v4`. |
+| **Gate E** | Validasi Instrumentation & Perangkat (`connectedDebugAndroidTest`) | `BLOCKED` / `NOT RUN` | Dipisahkan ke job `instrumentation-emulator` (`run_instrumentation=true` + `/dev/kvm`); tidak memblokir pengiriman APK. |
+
+## 4. Langkah Berikutnya (Menunggu Persetujuan Pengguna)
+1. Setujui daftar berkas untuk commit dan pesan commit yang diusulkan.
+2. Sinkronkan & push ke `https://github.com/Lynna-wh/FINORA` cabang `main` (menggunakan otentikasi GitHub Anda karena sandbox ini tidak memiliki token tulis GitHub; perhatikan penyatuan riwayat awal `99b25b9` bila ingin mempertahankan histori GitHub awal tanpa force-push).
+3. Buka tab **Actions -> FINORA Android Build & Test -> Run workflow** (`workflow_dispatch`) untuk membangun dan mengunduh artefak **`FINORA-v1.1-debug-apk`**.
+
+
+

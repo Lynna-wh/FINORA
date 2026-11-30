@@ -1,0 +1,188 @@
+name: FINORA Android Build & Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_instrumentation:
+        description: "Run emulator instrumentation tests (connectedDebugAndroidTest) in separate job"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: finora-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-unit-test:
+    name: Build Debug APK & JVM Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 35 & Build Tools 35.0.0
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Verify Gradle 8.9 Wrapper integrity & version
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          echo "498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          ./gradlew --version --no-daemon
+
+      - name: Validate Gradle projects configuration
+        working-directory: android
+        run: ./gradlew projects --no-daemon
+
+      - name: Build Debug APK (assembleDebug)
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Run JVM Unit Tests (testDebugUnitTest)
+        working-directory: android
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Validate APK metadata & prepare artifact bundle
+        working-directory: android
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          test "$APK_SIZE" -gt 0
+
+          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          BADGING=$("$AAPT2" dump badging "$APK_PATH")
+          echo "$BADGING" | head -n 5
+          echo "$BADGING" | grep -q "package: name='com.finora.finance'"
+          echo "$BADGING" | grep -q "versionCode='2'"
+          echo "$BADGING" | grep -q "versionName='1.1.0'"
+
+          BUNDLE_DIR="build/artifact-bundle"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          cp "$APK_PATH" "$BUNDLE_DIR/app-debug.apk"
+          (cd "$BUNDLE_DIR" && sha256sum app-debug.apk > SHA256SUMS.txt)
+          APK_SHA256=$(awk '{print $1}' "$BUNDLE_DIR/SHA256SUMS.txt")
+          BUILD_TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          cat > "$BUNDLE_DIR/build-summary.txt" <<EOF
+          Project: FINORA (com.finora.finance)
+          Version: 1.1.0 (versionCode=2)
+          Workflow Run ID: ${{ github.run_id }}
+          Workflow Run URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          Git SHA: ${{ github.sha }}
+          Runner OS: ${{ runner.os }} ($(uname -srm))
+          JDK: $(java -version 2>&1 | head -n 1)
+          Android SDK: compileSdk=35, targetSdk=35, buildTools=35.0.0
+          Gradle: 8.9 (wrapper verified)
+          APK Path: android/$APK_PATH
+          APK Size (bytes): $APK_SIZE
+          APK SHA-256: $APK_SHA256
+          Build Timestamp (UTC): $BUILD_TS
+          EOF
+          cat "$BUNDLE_DIR/build-summary.txt"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FINORA-v1.1-debug-apk
+          path: |
+            android/build/artifact-bundle/app-debug.apk
+            android/build/artifact-bundle/SHA256SUMS.txt
+            android/build/artifact-bundle/build-summary.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload JVM Unit Test XML reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finora-jvm-unit-test-reports
+          path: android/app/build/test-results/testDebugUnitTest/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  instrumentation-emulator:
+    name: Android Emulator Instrumentation Tests (Optional)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_instrumentation == true }}
+    needs: build-and-unit-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify KVM availability on runner
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "ERROR: /dev/kvm is not available on this runner; hardware-accelerated Android emulator cannot run reliably."
+            exit 1
+          fi
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Run connectedDebugAndroidTest on API 35 Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: android
+          script: chmod +x ./gradlew && ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Upload Instrumentation Test XML reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finora-androidtest-reports
+          path: android/app/build/outputs/androidTest-results/connected/
+          retention-days: 14
+          if-no-files-found: ignore

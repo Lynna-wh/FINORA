@@ -136,8 +136,8 @@ object BiometricAuthHelper {
 @Serializable
 data class BackupEnvelope(
     val format: String = "FINORA_BACKUP",
-    val schemaVersion: Int = 2,
-    val appVersion: String = "2.0.0",
+    val schemaVersion: Int = 3,
+    val appVersion: String = "1.1.0",
     val exportedAt: Long,
     val currency: String = "IDR",
     val encrypted: Boolean,
@@ -183,7 +183,7 @@ object BackupCryptoManager {
 
     fun validateAndDecrypt(rawEnvelopeJson: String, passphrase: String?): Result<String> = runCatching {
         val env = json.decodeFromString<BackupEnvelope>(rawEnvelopeJson)
-        require(env.format == "FINORA_BACKUP" && env.schemaVersion <= 2) {
+        require(env.format == "FINORA_BACKUP" && env.schemaVersion in 1..3) {
             "Format atau versi cadangan tidak didukung."
         }
         val plain = if (env.encrypted) {
