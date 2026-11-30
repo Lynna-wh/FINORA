@@ -463,3 +463,42 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
 - **Langkah Selanjutnya:**
   1. Tinjau dan setujui diff `android/gradle/libs.versions.toml` dan `FINORA_WALKTHROUGH.md`, lalu commit dan push ke `https://github.com/Lynna-wh/FINORA` branch `main`.
   2. Setelah commit berada di `origin/main`, jalankan ulang workflow **FINORA Android Build & Test** (`.github/workflows/android-build.yml`, `run_instrumentation: false`) untuk memverifikasi `./gradlew projects`, `assembleDebug`, dan `testDebugUnitTest`.
+
+---
+
+# FINORA v1.1 — TARGETED BACKUP ENVELOPE SERIALIZATION FIX
+
+- **Root Cause:**
+  - Pada GitHub Actions Run `46473145712` (Job `142040106131`, `head_sha`: `9d3d0f6affd83d7e18164e0cd85d333df1ce51b5`), tahap `Validate Gradle projects configuration` dan `Build Debug APK (assembleDebug)` lulus, namun Step 10 `Run JVM Unit Tests (testDebugUnitTest)` gagal pada `PlanningAndSecurityUnitTest.verifyBackupCryptoManagerV3EncryptedAndV2Compatibility` (`PlanningAndSecurityUnitTest.kt:115`: `assertTrue(encryptedEnvelope.contains("\"schemaVersion\":3"))`).
+  - Di `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt`, `BackupCryptoManager` mengonfigurasi `private val json = Json { ignoreUnknownKeys = true }`. Karena `kotlinx.serialization.json.Json` menggunakan `encodeDefaults = false` secara bawaan, properti bernilai default pada `BackupEnvelope` (termasuk `schemaVersion: Int = 3`, `format`, `appVersion`, dan `currency`) tidak ditulis ke JSON hasil serialisasi `createEnvelope`.
+- **File dan Perubahan Kode Eksak:**
+  - File diubah (`2` berkas total vs. `9d3d0f6`):
+    1. `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt` (baris 152–155)
+    2. `FINORA_WALKTHROUGH.md` (penambahan catatan ini)
+  - Diff eksak (`android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt`):
+    ```diff
+    --- a/android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt
+    +++ b/android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt
+    @@ -149,7 +149,10 @@
+     )
+     
+     object BackupCryptoManager {
+    -    private val json = Json { ignoreUnknownKeys = true }
+    +    private val json = Json {
+    +        ignoreUnknownKeys = true
+    +        encodeDefaults = true
+    +    }
+     
+         fun createEnvelope(payloadJson: String, passphrase: String?): String {
+             val checksum = sha256Hex(payloadJson.toByteArray(Charsets.UTF_8))
+    ```
+  - Struktur `BackupEnvelope`, enkripsi AES-256-GCM (`AES/GCM/NoPadding`), derivasi kunci PBKDF2-HMAC-SHA256 (`120.000` iterasi), validasi SHA-256, kompatibilitas V2, serta penolakan passphrase salah/kosong tidak diubah.
+- **Pengujian yang Dijalankan dan Hasilnya:**
+  - `./gradlew :app:testDebugUnitTest --tests "com.finora.finance.PlanningAndSecurityUnitTest.verifyBackupCryptoManagerV3EncryptedAndV2Compatibility" --no-daemon`: **NOT RUN** (eksekusi Gradle gagal di kontainer sandbox: `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH`, dan `./gradlew` lokal belum memiliki bit eksekusi langsung).
+  - `./gradlew :app:testDebugUnitTest --no-daemon`: **NOT RUN** (alasan lingkungan sama; seluruh 7 kriteria verifikasi runtime pada `BackupCryptoManager` V3/V2 masih menunggu eksekusi di runner ber-JDK 17 / GitHub Actions).
+  - Verifikasi integritas berkas vs. `9d3d0f6` (SHA-1 Git blob terhadap `91` berkas): **PASS** (`0` berkas lain diubah di luar `SecurityManagers.kt` dan `FINORA_WALKTHROUGH.md`).
+- **Keterbatasan:**
+  - Kontainer sandbox tidak memiliki JDK 17 (`java`) maupun Android SDK sehingga kompilasi Kotlin dan JVM unit test tidak dapat dieksekusi secara lokal.
+- **Status Gate & Langkah Selanjutnya:**
+  - **Git Status:** `NOT COMMITTED / NOT PUSHED` (menunggu tinjauan independen dan persetujuan eksplisit pengguna).
+  - **Langkah Selanjutnya:** Setelah disetujui dan di-push ke `origin/main`, jalankan kembali workflow **FINORA Android Build & Test** (`run_instrumentation: false`) untuk memverifikasi `PlanningAndSecurityUnitTest.verifyBackupCryptoManagerV3EncryptedAndV2Compatibility` dan seluruh `:app:testDebugUnitTest` lulus pada JDK 17.

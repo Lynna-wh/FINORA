@@ -149,7 +149,10 @@ data class BackupEnvelope(
 )
 
 object BackupCryptoManager {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     fun createEnvelope(payloadJson: String, passphrase: String?): String {
         val checksum = sha256Hex(payloadJson.toByteArray(Charsets.UTF_8))
