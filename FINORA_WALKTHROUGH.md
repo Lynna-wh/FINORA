@@ -422,3 +422,44 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
 - **Next Action Required:**
   1. Tinjau dan setujui diff `.github/workflows/android-build.yml` (serta `FINORA_WALKTHROUGH.md`), lalu sinkronkan/push ke branch `main` di `https://github.com/Lynna-wh/FINORA`.
   2. Setelah commit berada di `origin/main`, jalankan ulang workflow **FINORA Android Build & Test** (`.github/workflows/android-build.yml`) dengan `run_instrumentation: false` untuk menghasilkan Debug APK (`FINORA-v1.1-debug-apk`).
+
+---
+
+# FINORA v1.1 — TARGETED KOTLIN ANDROID PLUGIN ID FIX
+
+- **Root Cause:**
+  - Workflow GitHub Actions Run `46452892962` (Job `141967917367`, `head_sha`: `05b80d7150c054698c680a6e09563106b5caa429`) gagal pada Step 8 `Validate Gradle projects configuration` (`./gradlew projects --no-daemon`).
+  - Pada `android/gradle/libs.versions.toml` baris 59, alias `kotlin-android` mendeklarasikan plugin ID `org.jetbrains.kotlin` (bukan ID resmi plugin Kotlin Android Gradle `org.jetbrains.kotlin.android`), sehingga Gradle gagal menemukan plugin `org.jetbrains.kotlin` versi `2.0.21` saat resolving `alias(libs.plugins.kotlin.android)` pada `android/build.gradle.kts` dan `android/app/build.gradle.kts`.
+- **File yang Diubah:**
+  1. `android/gradle/libs.versions.toml` (perbaikan 1 baris pada `[plugins]`)
+  2. `FINORA_WALKTHROUGH.md` (penambahan catatan ini)
+- **Exact Perubahan (`android/gradle/libs.versions.toml`, baris 59):**
+  ```diff
+  --- a/android/gradle/libs.versions.toml
+  +++ b/android/gradle/libs.versions.toml
+  @@ -56,7 +56,7 @@
+   
+   [plugins]
+   android-application = { id = "com.android.application", version.ref = "agp" }
+  -kotlin-android = { id = "org.jetbrains.kotlin", version.ref = "kotlin" }
+  +kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+   kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+   ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+   kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+  ```
+- **Validasi yang Benar-Benar Dijalankan:**
+  1. Parsing & asersi skema TOML menggunakan Python `tomllib` standar terhadap `android/gradle/libs.versions.toml`.
+  2. Inspeksi kecocokan alias `libs.plugins.kotlin.android` pada `android/build.gradle.kts` (baris 3: `alias(libs.plugins.kotlin.android) apply false`) dan `android/app/build.gradle.kts` (baris 3: `alias(libs.plugins.kotlin.android)`), serta pengecekan keberadaan `kotlin-compose` dan `kotlin-serialization`.
+  3. Verifikasi integritas berkas vs. remote `05b80d7150c054698c680a6e09563106b5caa429` dengan pembandingan SHA-1 Git blob terhadap seluruh `91` berkas repositori.
+  4. Pengecekan ketersediaan runtime Java/Gradle di kontainer sandbox (`shutil.which("java")`, `shutil.which("gradle")`).
+- **Hasil dan Bukti:**
+  - `tomllib.loads` berhasil tanpa error: `versions.kotlin = "2.0.21"`, `plugins.kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }`, `plugins.kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }`, dan `plugins.kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }` tetap utuh.
+  - Perbandingan `91` berkas terhadap commit `05b80d7` memastikan `0` berkas lain berubah (seluruh `build.gradle.kts`, `app/build.gradle.kts`, `settings.gradle.kts`, workflow `.github/workflows/android-build.yml`, dan source Kotlin identik byte-per-byte).
+  - `./gradlew projects` / `assembleDebug` **belum dapat dijalankan secara lokal** di kontainer ini karena `java` dan `gradle` tidak terpasang (`java in PATH: None`, `gradle in PATH: None`); validasi Gradle penuh akan dieksekusi di GitHub Actions setelah perubahan di-push.
+- **Status Commit / Push:**
+  - **NOT COMMITTED / NOT PUSHED** (perubahan hanya di workspace lokal; menunggu persetujuan eksplisit pengguna sebelum commit/push ke `origin/main`).
+- **Status APK:**
+  - **Belum dihasilkan / belum terverifikasi** (`assembleDebug` belum berjalan karena Run `46452892962` berhenti pada tahap `Validate Gradle projects configuration`).
+- **Langkah Selanjutnya:**
+  1. Tinjau dan setujui diff `android/gradle/libs.versions.toml` dan `FINORA_WALKTHROUGH.md`, lalu commit dan push ke `https://github.com/Lynna-wh/FINORA` branch `main`.
+  2. Setelah commit berada di `origin/main`, jalankan ulang workflow **FINORA Android Build & Test** (`.github/workflows/android-build.yml`, `run_instrumentation: false`) untuk memverifikasi `./gradlew projects`, `assembleDebug`, dan `testDebugUnitTest`.
