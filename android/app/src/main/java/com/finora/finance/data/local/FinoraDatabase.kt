@@ -14,6 +14,9 @@ interface FinoraDao {
     @Query("SELECT * FROM accounts")
     suspend fun getAllAccounts(): List<AccountEntity>
 
+    @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
+    suspend fun getAccountById(id: String): AccountEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAccount(account: AccountEntity)
 
@@ -22,6 +25,12 @@ interface FinoraDao {
 
     @Query("SELECT * FROM categories ORDER BY name ASC")
     fun observeCategories(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY name ASC")
+    suspend fun getAllCategories(): List<CategoryEntity>
+
+    @Query("SELECT COUNT(*) FROM categories")
+    suspend fun getCategoryCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCategories(categories: List<CategoryEntity>)
@@ -34,6 +43,12 @@ interface FinoraDao {
 
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getTransactionById(id: String): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE parentTransactionId = :parentId AND type = 'REFUND' AND status != 'REVERSED' AND status != 'VOIDED'")
+    suspend fun getActiveRefundsForParent(parentId: String): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE parentTransactionId = :parentId AND type = 'REFUND'")
+    suspend fun getAllRefundsForParent(parentId: String): List<TransactionEntity>
 
     @Query("SELECT * FROM transactions WHERE postingKey = :postingKey AND status != 'REVERSED' AND status != 'VOIDED' LIMIT 1")
     suspend fun getActiveTransactionByPostingKey(postingKey: String): TransactionEntity?
@@ -52,6 +67,20 @@ interface FinoraDao {
 
     @Query("SELECT * FROM ledger_entries")
     suspend fun getAllLedgerEntries(): List<LedgerEntryEntity>
+
+    @Query(
+        """
+        SELECT COALESCE(
+            SUM(CASE WHEN side = 'DEBIT' THEN amount ELSE -amount END),
+            0
+        )
+        FROM ledger_entries
+        WHERE accountId = :accountId
+          AND kind = 'ASSET_CASH'
+          AND isReversed = 0
+        """
+    )
+    suspend fun computeAccountBalanceFromLedger(accountId: String): Long
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLedgerEntries(entries: List<LedgerEntryEntity>)
@@ -113,8 +142,17 @@ interface FinoraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(log: AuditLogEntity)
 
+    @Query("SELECT * FROM audit_logs WHERE id = :id LIMIT 1")
+    suspend fun getAuditLogById(id: String): AuditLogEntity?
+
+    @Query("SELECT * FROM app_settings WHERE id = 'singleton' LIMIT 1")
+    fun observeSettings(): Flow<AppSettingsEntity?>
+
     @Query("SELECT * FROM app_settings WHERE id = 'singleton' LIMIT 1")
     suspend fun getSettings(): AppSettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSettingsIfAbsent(settings: AppSettingsEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSettings(settings: AppSettingsEntity)
@@ -146,6 +184,9 @@ interface FinoraDao {
 
     @Query("SELECT * FROM emergency_fund_config WHERE id = 'singleton' LIMIT 1")
     suspend fun getEmergencyFundConfig(): EmergencyFundConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEmergencyFundConfigIfAbsent(config: EmergencyFundConfigEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveEmergencyFundConfig(config: EmergencyFundConfigEntity)
@@ -209,6 +250,13 @@ abstract class FinoraDatabase : RoomDatabase() {
     }
 
     companion object {
+        fun seedCallback(): Callback = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                DefaultSeedData.seedIntoSupportDb(db)
+            }
+        }
+
         /**
          * Explicit non-destructive migrations preserving all financial records.
          * fallbackToDestructiveMigration() is strictly prohibited.

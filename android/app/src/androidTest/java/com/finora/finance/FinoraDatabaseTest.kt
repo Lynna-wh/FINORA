@@ -7,14 +7,17 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.finora.finance.data.local.DebtEntity
 import com.finora.finance.data.local.FinoraDatabase
 import com.finora.finance.data.local.SubscriptionBillEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.data.repository.FinoraRepository
+import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.model.*
 import com.finora.finance.export.XlsxExporter
 import com.finora.finance.export.XlsxImporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -84,7 +87,6 @@ class FinoraDatabaseTest {
         val acc = repo.createAccount("Mandiri", AccountType.BANK, 1_000_000L)
         val now = System.currentTimeMillis()
 
-        // Duplicate posting key must fail at SQLite unique index
         val dup = runCatching {
             repo.recordTransaction(
                 TransactionEntity(
@@ -103,7 +105,6 @@ class FinoraDatabaseTest {
         }
         assertTrue(dup.exceptionOrNull() is SQLiteConstraintException)
 
-        // ForeignKey.RESTRICT prevents deleting account that still has transactions
         val deleteRestricted = runCatching {
             db.openHelper.writableDatabase.execSQL("DELETE FROM `accounts` WHERE `id` = '${acc.id}'")
         }
@@ -218,5 +219,640 @@ class FinoraDatabaseTest {
         }
         migratedDb.close()
         context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun testDatabaseSeedingIdempotencyAndPreservesUserSettings() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "finora_seed_idempotency_test.db"
+        context.deleteDatabase(dbName)
+        val seededDb = Room.databaseBuilder(context, FinoraDatabase::class.java, dbName)
+            .addCallback(FinoraDatabase.seedCallback())
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val seededRepo = FinoraRepository(seededDb)
+            val initialSettings = seededDb.dao().getSettings()
+            assertNotNull(initialSettings)
+            assertEquals(ThemeMode.DARK, initialSettings!!.themeMode)
+            assertTrue(initialSettings.screenshotPrivacyEnabled)
+            assertFalse(initialSettings.pinEnabled)
+            assertFalse(initialSettings.hideAmounts)
+            assertEquals(14, seededDb.dao().getCategoryCount())
+            assertNotNull(seededDb.dao().getEmergencyFundConfig())
+
+            seededRepo.updateSettings {
+                it.copy(
+                    themeMode = ThemeMode.LIGHT,
+                    screenshotPrivacyEnabled = false,
+                    hideAmounts = true
+                )
+            }
+
+            seededRepo.ensureInitialSeed()
+            seededRepo.ensureInitialSeed()
+
+            val afterSettings = seededDb.dao().getSettings()!!
+            assertEquals(ThemeMode.LIGHT, afterSettings.themeMode)
+            assertFalse(afterSettings.screenshotPrivacyEnabled)
+            assertTrue(afterSettings.hideAmounts)
+            assertEquals(14, seededDb.dao().getCategoryCount())
+        } finally {
+            seededDb.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun testRapidSuccessiveEditTransactionsGenerateUniqueLedgerIds() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 10_000_000L)
+        val now = System.currentTimeMillis()
+        val tx = TransactionEntity(
+            id = "tx-rapid",
+            type = TransactionType.EXPENSE,
+            status = TransactionStatus.POSTED,
+            amount = 100_000L,
+            accountId = acc.id,
+            categoryId = "cat-exp-food",
+            description = "Belanja",
+            dateMillis = now,
+            postingKey = "pk-rapid",
+            createdAt = now,
+            updatedAt = now
+        )
+        repo.recordTransaction(tx)
+
+        for (i in 1..20) {
+            val latest = db.dao().getTransactionById("tx-rapid")!!
+            repo.editTransaction(latest.copy(amount = 100_000L + i * 1_000L))
+        }
+
+        val entries = db.dao().getAllLedgerEntries().filter { it.transactionId == "tx-rapid" }
+        assertEquals(21 * 2, entries.size)
+        assertEquals(entries.size, entries.map { it.id }.toSet().size)
+        assertEquals(2, entries.count { !it.isReversed })
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertEquals(10_000_000L - 120_000L, repo.computeAccountBalanceSql(acc.id))
+    }
+
+    @Test
+    fun testOverdraftAndInactiveOrArchivedAccountGuardsAreAtomic() = runBlocking {
+        val strictAcc = repo.createAccount("Dompet Ketat", AccountType.CASH, 100_000L, allowOverdraft = false)
+        val flexAcc = repo.createAccount("Kartu Fleksibel", AccountType.BANK, 100_000L, allowOverdraft = true)
+        val now = System.currentTimeMillis()
+
+        val overAttempt = runCatching {
+            repo.recordTransaction(
+                TransactionEntity(
+                    id = "tx-over",
+                    type = TransactionType.EXPENSE,
+                    status = TransactionStatus.POSTED,
+                    amount = 250_000L,
+                    accountId = strictAcc.id,
+                    description = "Melebihi Saldo",
+                    dateMillis = now,
+                    postingKey = "pk-over",
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        assertTrue(overAttempt.isFailure)
+        assertNull(db.dao().getTransactionById("tx-over"))
+        assertEquals(100_000L, db.dao().getAccountById(strictAcc.id)!!.cachedBalance)
+
+        repo.recordTransaction(
+            TransactionEntity(
+                id = "tx-flex",
+                type = TransactionType.EXPENSE,
+                status = TransactionStatus.POSTED,
+                amount = 250_000L,
+                accountId = flexAcc.id,
+                description = "Overdraft Diizinkan",
+                dateMillis = now,
+                postingKey = "pk-flex",
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+        assertEquals(-150_000L, db.dao().getAccountById(flexAcc.id)!!.cachedBalance)
+
+        db.dao().upsertAccount(strictAcc.copy(isActive = false))
+        val inactiveAttempt = runCatching {
+            repo.recordTransaction(
+                TransactionEntity(
+                    id = "tx-inact",
+                    type = TransactionType.INCOME,
+                    status = TransactionStatus.POSTED,
+                    amount = 50_000L,
+                    accountId = strictAcc.id,
+                    description = "Ke Akun Nonaktif",
+                    dateMillis = now,
+                    postingKey = "pk-inact",
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        assertTrue(inactiveAttempt.isFailure)
+        assertNull(db.dao().getTransactionById("tx-inact"))
+
+        db.dao().upsertAccount(flexAcc.copy(isArchived = true))
+        val archivedAttempt = runCatching {
+            repo.recordTransaction(
+                TransactionEntity(
+                    id = "tx-arch",
+                    type = TransactionType.INCOME,
+                    status = TransactionStatus.POSTED,
+                    amount = 50_000L,
+                    accountId = flexAcc.id,
+                    description = "Ke Akun Arsip",
+                    dateMillis = now,
+                    postingKey = "pk-arch",
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+        assertTrue(archivedAttempt.isFailure)
+        assertNull(db.dao().getTransactionById("tx-arch"))
+    }
+
+    @Test
+    fun testDeleteExpenseCascadesChildRefundsLeavingZeroOrphansAndSqlBalanceParity() = runBlocking {
+        val acc = repo.createAccount("Mandiri", AccountType.BANK, 2_000_000L)
+        val dest = repo.createAccount("GoPay", AccountType.EWALLET, 0L)
+        val now = System.currentTimeMillis()
+
+        val exp = TransactionEntity(
+            id = "tx-exp-parent",
+            type = TransactionType.EXPENSE,
+            status = TransactionStatus.POSTED,
+            amount = 500_000L,
+            accountId = acc.id,
+            categoryId = "cat-exp-shopping",
+            description = "Belanja",
+            dateMillis = now,
+            postingKey = "pk-parent",
+            createdAt = now,
+            updatedAt = now
+        )
+        repo.recordTransaction(exp)
+        val r1 = repo.recordRefund(parentTransactionId = exp.id, amount = 100_000L, accountId = acc.id)
+        val r2 = repo.recordRefund(parentTransactionId = exp.id, amount = 150_000L, accountId = acc.id)
+        repo.recordTransaction(
+            TransactionEntity(
+                id = "tx-tr-1",
+                type = TransactionType.TRANSFER,
+                status = TransactionStatus.POSTED,
+                amount = 300_000L,
+                accountId = acc.id,
+                destinationAccountId = dest.id,
+                description = "Top Up",
+                dateMillis = now,
+                postingKey = "pk-tr-1",
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        repo.deleteTransaction(exp.id)
+
+        assertNull(db.dao().getTransactionById(exp.id))
+        assertNull(db.dao().getTransactionById(r1.id))
+        assertNull(db.dao().getTransactionById(r2.id))
+        assertTrue(db.dao().getAllTransactions().none { it.type == TransactionType.REFUND })
+
+        val allEntries = db.dao().getAllLedgerEntries()
+        val expectedMandiri = FinancialEngine.computeAccountBalance(acc.id, allEntries)
+        val sqlMandiri = repo.computeAccountBalanceSql(acc.id)
+        assertEquals(1_700_000L, expectedMandiri)
+        assertEquals(expectedMandiri, sqlMandiri)
+        assertEquals(expectedMandiri, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    // --- HIGH-03 Regression Tests: Atomic Overdraft & Status Guards on editTransaction / deleteTransaction ---
+
+    @Test
+    fun testEditIncomeShrinkBelowSpentFailsAtomicallyWhenOverdraftDisabled() = runBlocking {
+        val acc = repo.createAccount("BCA Ketat", AccountType.BANK, 0L, allowOverdraft = false)
+        val now = System.currentTimeMillis()
+        val inc = TransactionEntity("tx-inc-1", TransactionType.INCOME, TransactionStatus.POSTED, 500_000L, accountId = acc.id, description = "Gaji", dateMillis = now, postingKey = "pk-i1", createdAt = now, updatedAt = now)
+        val exp = TransactionEntity("tx-exp-1", TransactionType.EXPENSE, TransactionStatus.POSTED, 400_000L, accountId = acc.id, description = "Sewa", dateMillis = now + 1, postingKey = "pk-e1", createdAt = now, updatedAt = now)
+        repo.recordTransaction(inc)
+        repo.recordTransaction(exp)
+        assertEquals(100_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+
+        // Shrinking INCOME from 500k to 100k would push BCA Ketat to -300k -> must fail atomically
+        val attempt = runCatching { repo.editTransaction(inc.copy(amount = 100_000L)) }
+        assertTrue(attempt.isFailure)
+        assertEquals(500_000L, db.dao().getTransactionById(inc.id)!!.amount)
+        assertEquals(100_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditIncomeMoveFromSpentAccountToAnotherFailsAtomically() = runBlocking {
+        val accA = repo.createAccount("BCA", AccountType.BANK, 0L, allowOverdraft = false)
+        val accB = repo.createAccount("Mandiri", AccountType.BANK, 0L, allowOverdraft = false)
+        val now = System.currentTimeMillis()
+        val inc = TransactionEntity("tx-inc-mv", TransactionType.INCOME, TransactionStatus.POSTED, 500_000L, accountId = accA.id, description = "Bonus", dateMillis = now, postingKey = "pk-mv1", createdAt = now, updatedAt = now)
+        val exp = TransactionEntity("tx-exp-mv", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = accA.id, description = "Belanja", dateMillis = now + 1, postingKey = "pk-mv2", createdAt = now, updatedAt = now)
+        repo.recordTransaction(inc)
+        repo.recordTransaction(exp)
+
+        // Moving INCOME from BCA (already spent 300k) to Mandiri would drop BCA to -300k
+        val attempt = runCatching { repo.editTransaction(inc.copy(accountId = accB.id)) }
+        assertTrue(attempt.isFailure)
+        assertEquals(accA.id, db.dao().getTransactionById(inc.id)!!.accountId)
+        assertEquals(200_000L, db.dao().getAccountById(accA.id)!!.cachedBalance)
+        assertEquals(0L, db.dao().getAccountById(accB.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditTransferChangeDestinationAfterSpendFailsAtomically() = runBlocking {
+        val accA = repo.createAccount("BCA", AccountType.BANK, 1_000_000L, allowOverdraft = false)
+        val accB = repo.createAccount("GoPay", AccountType.EWALLET, 0L, allowOverdraft = false)
+        val accC = repo.createAccount("OVO", AccountType.EWALLET, 0L, allowOverdraft = false)
+        val now = System.currentTimeMillis()
+
+        val transfer = TransactionEntity("tx-tr-src", TransactionType.TRANSFER, TransactionStatus.POSTED, 500_000L, accountId = accA.id, destinationAccountId = accB.id, description = "Topup GoPay", dateMillis = now, postingKey = "pk-tr-mv", createdAt = now, updatedAt = now)
+        val spendB = TransactionEntity("tx-exp-b", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = accB.id, description = "Jajan", dateMillis = now + 1, postingKey = "pk-exp-b", createdAt = now, updatedAt = now)
+        repo.recordTransaction(transfer)
+        repo.recordTransaction(spendB)
+
+        // Changing destination B -> C would drop GoPay to -300k
+        val attempt = runCatching { repo.editTransaction(transfer.copy(destinationAccountId = accC.id)) }
+        assertTrue(attempt.isFailure)
+        assertEquals(accB.id, db.dao().getTransactionById(transfer.id)!!.destinationAccountId)
+        assertEquals(200_000L, db.dao().getAccountById(accB.id)!!.cachedBalance)
+        assertEquals(0L, db.dao().getAccountById(accC.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testDeleteSpentIncomeAndIncomingTransferFailAtomicallyWhenOverdraftDisabled() = runBlocking {
+        val accA = repo.createAccount("BCA", AccountType.BANK, 1_000_000L, allowOverdraft = false)
+        val accB = repo.createAccount("Dana", AccountType.EWALLET, 0L, allowOverdraft = false)
+        val now = System.currentTimeMillis()
+
+        val incA = TransactionEntity("tx-del-inc", TransactionType.INCOME, TransactionStatus.POSTED, 400_000L, accountId = accA.id, description = "Masuk", dateMillis = now, postingKey = "pk-di", createdAt = now, updatedAt = now)
+        val expA = TransactionEntity("tx-del-exp", TransactionType.EXPENSE, TransactionStatus.POSTED, 1_200_000L, accountId = accA.id, description = "Besar", dateMillis = now + 1, postingKey = "pk-de", createdAt = now, updatedAt = now)
+        repo.recordTransaction(incA)
+        repo.recordTransaction(expA) // accA balance now 200k; deleting incA would make accA = -200k
+
+        val deleteIncAttempt = runCatching { repo.deleteTransaction(incA.id) }
+        assertTrue(deleteIncAttempt.isFailure)
+        assertNotNull(db.dao().getTransactionById(incA.id))
+        assertEquals(200_000L, db.dao().getAccountById(accA.id)!!.cachedBalance)
+
+        val tr = TransactionEntity("tx-del-tr", TransactionType.TRANSFER, TransactionStatus.POSTED, 200_000L, accountId = accA.id, destinationAccountId = accB.id, description = "Topup", dateMillis = now + 2, postingKey = "pk-dt", createdAt = now, updatedAt = now)
+        val expB = TransactionEntity("tx-del-eb", TransactionType.EXPENSE, TransactionStatus.POSTED, 150_000L, accountId = accB.id, description = "Pakai Dana", dateMillis = now + 3, postingKey = "pk-eb", createdAt = now, updatedAt = now)
+        repo.recordTransaction(tr)
+        repo.recordTransaction(expB) // accB balance 50k; deleting tr would make accB = -150k
+
+        val deleteTrAttempt = runCatching { repo.deleteTransaction(tr.id) }
+        assertTrue(deleteTrAttempt.isFailure)
+        assertNotNull(db.dao().getTransactionById(tr.id))
+        assertEquals(50_000L, db.dao().getAccountById(accB.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditReversedAndVoidedTransactionsAreRejectedAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val reversedTx = TransactionEntity("tx-rev", TransactionType.EXPENSE, TransactionStatus.REVERSED, 100_000L, accountId = acc.id, description = "Reversed", dateMillis = now, postingKey = "pk-rev", createdAt = now, updatedAt = now)
+        val voidedTx = TransactionEntity("tx-void", TransactionType.EXPENSE, TransactionStatus.VOIDED, 100_000L, accountId = acc.id, description = "Voided", dateMillis = now, postingKey = "pk-void", createdAt = now, updatedAt = now)
+        db.dao().insertTransaction(reversedTx)
+        db.dao().insertTransaction(voidedTx)
+
+        assertTrue(runCatching { repo.editTransaction(reversedTx.copy(amount = 200_000L)) }.isFailure)
+        assertTrue(runCatching { repo.editTransaction(voidedTx.copy(amount = 200_000L)) }.isFailure)
+        assertEquals(TransactionStatus.REVERSED, db.dao().getTransactionById("tx-rev")!!.status)
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById("tx-void")!!.status)
+        assertEquals(1_000_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+    }
+
+    @Test
+    fun testOverdraftPermittedAccountsAllowNegativeEditAndDeleteWhilePreservingParity() = runBlocking {
+        val flexA = repo.createAccount("Flex A", AccountType.BANK, 0L, allowOverdraft = true)
+        val flexB = repo.createAccount("Flex B", AccountType.BANK, 0L, allowOverdraft = true)
+        val flexC = repo.createAccount("Flex C", AccountType.BANK, 0L, allowOverdraft = true)
+        val now = System.currentTimeMillis()
+
+        val inc = TransactionEntity("tx-fx-inc", TransactionType.INCOME, TransactionStatus.POSTED, 500_000L, accountId = flexA.id, description = "Inc", dateMillis = now, postingKey = "pk-fi", createdAt = now, updatedAt = now)
+        val exp = TransactionEntity("tx-fx-exp", TransactionType.EXPENSE, TransactionStatus.POSTED, 400_000L, accountId = flexA.id, description = "Exp", dateMillis = now + 1, postingKey = "pk-fe", createdAt = now, updatedAt = now)
+        repo.recordTransaction(inc)
+        repo.recordTransaction(exp)
+
+        // 1. Shrink spent INCOME + move to Flex B
+        repo.editTransaction(inc.copy(amount = 100_000L, accountId = flexB.id))
+        assertEquals(-400_000L, repo.computeAccountBalanceSql(flexA.id))
+        assertEquals(100_000L, repo.computeAccountBalanceSql(flexB.id))
+
+        // 2. Delete spent INCOME from Flex B
+        repo.deleteTransaction(inc.id)
+        assertEquals(0L, repo.computeAccountBalanceSql(flexB.id))
+
+        // 3. Transfer Flex B -> Flex C and spend on C, then delete transfer cleanly
+        val tr = TransactionEntity("tx-fx-tr", TransactionType.TRANSFER, TransactionStatus.POSTED, 300_000L, accountId = flexB.id, destinationAccountId = flexC.id, description = "Tr", dateMillis = now + 2, postingKey = "pk-ft", createdAt = now, updatedAt = now)
+        val expC = TransactionEntity("tx-fx-ec", TransactionType.EXPENSE, TransactionStatus.POSTED, 250_000L, accountId = flexC.id, description = "Exp C", dateMillis = now + 3, postingKey = "pk-fc", createdAt = now, updatedAt = now)
+        repo.recordTransaction(tr)
+        repo.recordTransaction(expC)
+        repo.deleteTransaction(tr.id)
+
+        assertEquals(-250_000L, db.dao().getAccountById(flexC.id)!!.cachedBalance)
+        assertEquals(repo.computeAccountBalanceSql(flexC.id), db.dao().getAccountById(flexC.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    // --- P0 v3 Regression Tests: REFUND Parent Integrity & Atomic Rollback ---
+
+    @Test
+    fun testEditRefundRemovingParentTransactionIdIsRejectedAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val exp = TransactionEntity("tx-exp-r1", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = acc.id, description = "Belanja", dateMillis = now, postingKey = "pk-er1", createdAt = now, updatedAt = now)
+        repo.recordTransaction(exp)
+        val refund = repo.recordRefund(parentTransactionId = exp.id, amount = 100_000L, accountId = acc.id, dateMillis = now + 1)
+
+        val nullAttempt = runCatching {
+            repo.editTransaction(refund.copy(parentTransactionId = null))
+        }
+        assertTrue(nullAttempt.isFailure)
+
+        val blankAttempt = runCatching {
+            repo.editTransaction(refund.copy(parentTransactionId = "   "))
+        }
+        assertTrue(blankAttempt.isFailure)
+
+        val persistedRefund = db.dao().getTransactionById(refund.id)!!
+        assertEquals(exp.id, persistedRefund.parentTransactionId)
+        assertEquals(TransactionStatus.POSTED, persistedRefund.status)
+        assertEquals(800_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertEquals(800_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(800_000L, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditRefundReassigningToIncomeParentIsRejectedAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val exp = TransactionEntity("tx-exp-r2", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = acc.id, description = "Belanja", dateMillis = now, postingKey = "pk-er2", createdAt = now, updatedAt = now)
+        val inc = TransactionEntity("tx-inc-r2", TransactionType.INCOME, TransactionStatus.POSTED, 500_000L, accountId = acc.id, description = "Gaji", dateMillis = now + 1, postingKey = "pk-ir2", createdAt = now, updatedAt = now)
+        repo.recordTransaction(exp)
+        repo.recordTransaction(inc)
+        val refund = repo.recordRefund(parentTransactionId = exp.id, amount = 100_000L, accountId = acc.id, dateMillis = now + 2)
+
+        val attempt = runCatching {
+            repo.editTransaction(refund.copy(parentTransactionId = inc.id))
+        }
+        assertTrue(attempt.isFailure)
+
+        assertEquals(exp.id, db.dao().getTransactionById(refund.id)!!.parentTransactionId)
+        assertEquals(1_300_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertEquals(1_300_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(1_300_000L, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditRefundReassigningToTransferParentIsRejectedAtomically() = runBlocking {
+        val accA = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val accB = repo.createAccount("GoPay", AccountType.EWALLET, 0L)
+        val now = System.currentTimeMillis()
+        val exp = TransactionEntity("tx-exp-r3", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = accA.id, description = "Belanja", dateMillis = now, postingKey = "pk-er3", createdAt = now, updatedAt = now)
+        val tr = TransactionEntity("tx-tr-r3", TransactionType.TRANSFER, TransactionStatus.POSTED, 400_000L, accountId = accA.id, destinationAccountId = accB.id, description = "Topup", dateMillis = now + 1, postingKey = "pk-tr3", createdAt = now, updatedAt = now)
+        repo.recordTransaction(exp)
+        repo.recordTransaction(tr)
+        val refund = repo.recordRefund(parentTransactionId = exp.id, amount = 100_000L, accountId = accA.id, dateMillis = now + 2)
+
+        val attempt = runCatching {
+            repo.editTransaction(refund.copy(parentTransactionId = tr.id))
+        }
+        assertTrue(attempt.isFailure)
+
+        assertEquals(exp.id, db.dao().getTransactionById(refund.id)!!.parentTransactionId)
+        assertEquals(400_000L, db.dao().getAccountById(accA.id)!!.cachedBalance)
+        assertEquals(400_000L, db.dao().getAccountById(accB.id)!!.cachedBalance)
+        assertEquals(400_000L, repo.computeAccountBalanceSql(accA.id))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditRefundMovingBetweenValidExpensesRecalculatesOldAndNewParentTotals() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val expOld = TransactionEntity("tx-exp-old", TransactionType.EXPENSE, TransactionStatus.POSTED, 200_000L, accountId = acc.id, description = "Lama", dateMillis = now, postingKey = "pk-eold", createdAt = now, updatedAt = now)
+        val expNew = TransactionEntity("tx-exp-new", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = acc.id, description = "Baru", dateMillis = now + 1, postingKey = "pk-enew", createdAt = now, updatedAt = now)
+        repo.recordTransaction(expOld)
+        repo.recordTransaction(expNew)
+
+        val movedRefund = repo.recordRefund(parentTransactionId = expOld.id, amount = 200_000L, accountId = acc.id, dateMillis = now + 2)
+        // Old parent is full (200k/200k); moving refund to expNew succeeds within 300k cap
+        repo.editTransaction(movedRefund.copy(parentTransactionId = expNew.id))
+
+        assertEquals(expNew.id, db.dao().getTransactionById(movedRefund.id)!!.parentTransactionId)
+        assertTrue(db.dao().getActiveRefundsForParent(expOld.id).isEmpty())
+        assertEquals(200_000L, db.dao().getActiveRefundsForParent(expNew.id).sumOf { it.amount })
+
+        // Old parent now has full 200k refund room freed, while new parent only has 100k left
+        assertTrue(runCatching {
+            repo.recordRefund(parentTransactionId = expNew.id, amount = 150_000L, accountId = acc.id, dateMillis = now + 3)
+        }.isFailure)
+        val newRefundOnOldParent = repo.recordRefund(parentTransactionId = expOld.id, amount = 150_000L, accountId = acc.id, dateMillis = now + 4)
+        assertEquals(150_000L, db.dao().getActiveRefundsForParent(expOld.id).sumOf { it.amount })
+        assertEquals(expOld.id, newRefundOnOldParent.parentTransactionId)
+
+        val expectedBal = 1_000_000L - 200_000L - 300_000L + 200_000L + 150_000L
+        assertEquals(expectedBal, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertEquals(expectedBal, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(expectedBal, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testEditRefundMovingToNewParentExceedingCapIsRejectedAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 2_000_000L)
+        val now = System.currentTimeMillis()
+        val expA = TransactionEntity("tx-exp-a", TransactionType.EXPENSE, TransactionStatus.POSTED, 500_000L, accountId = acc.id, description = "A", dateMillis = now, postingKey = "pk-ea", createdAt = now, updatedAt = now)
+        val expB = TransactionEntity("tx-exp-b", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = acc.id, description = "B", dateMillis = now + 1, postingKey = "pk-eb", createdAt = now, updatedAt = now)
+        repo.recordTransaction(expA)
+        repo.recordTransaction(expB)
+
+        val rA = repo.recordRefund(parentTransactionId = expA.id, amount = 250_000L, accountId = acc.id, dateMillis = now + 2)
+        val rB = repo.recordRefund(parentTransactionId = expB.id, amount = 100_000L, accountId = acc.id, dateMillis = now + 3)
+        // Moving rA (250k) onto expB (already has rB=100k, total=350k > 300k cap) must fail atomically
+        val attempt = runCatching {
+            repo.editTransaction(rA.copy(parentTransactionId = expB.id))
+        }
+        assertTrue(attempt.isFailure)
+
+        assertEquals(expA.id, db.dao().getTransactionById(rA.id)!!.parentTransactionId)
+        assertEquals(expB.id, db.dao().getTransactionById(rB.id)!!.parentTransactionId)
+        assertEquals(250_000L, db.dao().getActiveRefundsForParent(expA.id).sumOf { it.amount })
+        assertEquals(100_000L, db.dao().getActiveRefundsForParent(expB.id).sumOf { it.amount })
+
+        val expectedBal = 2_000_000L - 500_000L - 300_000L + 250_000L + 100_000L
+        assertEquals(expectedBal, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertEquals(expectedBal, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(expectedBal, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
+    }
+
+    @Test
+    fun testCreateRefundWithNullOrInvalidParentIsRejectedAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val inc = TransactionEntity("tx-inc-cr", TransactionType.INCOME, TransactionStatus.POSTED, 500_000L, accountId = acc.id, description = "Gaji", dateMillis = now, postingKey = "pk-icr", createdAt = now, updatedAt = now)
+        val voidExp = TransactionEntity("tx-exp-void", TransactionType.EXPENSE, TransactionStatus.VOIDED, 300_000L, accountId = acc.id, description = "Void", dateMillis = now + 1, postingKey = "pk-ev", createdAt = now, updatedAt = now)
+        repo.recordTransaction(inc)
+        db.dao().insertTransaction(voidExp)
+
+        assertTrue(runCatching {
+            repo.recordRefund(parentTransactionId = null, amount = 50_000L, accountId = acc.id, dateMillis = now + 2)
+        }.isFailure)
+        assertTrue(runCatching {
+            repo.recordRefund(parentTransactionId = inc.id, amount = 50_000L, accountId = acc.id, dateMillis = now + 2)
+        }.isFailure)
+        assertTrue(runCatching {
+            repo.recordTransaction(
+                TransactionEntity("tx-ref-orphan", TransactionType.REFUND, TransactionStatus.POSTED, 50_000L, accountId = acc.id, parentTransactionId = null, description = "Orphan", dateMillis = now + 3, postingKey = "pk-ro", createdAt = now, updatedAt = now)
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            repo.recordTransaction(
+                TransactionEntity("tx-ref-voidp", TransactionType.REFUND, TransactionStatus.POSTED, 50_000L, accountId = acc.id, parentTransactionId = voidExp.id, description = "VoidP", dateMillis = now + 4, postingKey = "pk-rvp", createdAt = now, updatedAt = now)
+            )
+        }.isFailure)
+
+        assertTrue(db.dao().getAllTransactions().none { it.type == TransactionType.REFUND })
+        assertEquals(1_500_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertEquals(1_500_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(1_500_000L, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
+    }
+
+    @Test
+    fun testConcurrentRecordRefundContentionRespectsParentCapAtomically() = runBlocking {
+        // Repeat multiple rounds to expose Room/SQLite transaction race conditions deterministically
+        repeat(5) { round ->
+            val acc = repo.createAccount("BCA Paralel-$round", AccountType.BANK, 1_000_000L)
+            val now = 1_732_800_000_000L + round * 10_000L
+            val parentTx = TransactionEntity(
+                id = "tx-exp-conc-$round",
+                type = TransactionType.EXPENSE,
+                status = TransactionStatus.POSTED,
+                amount = 500_000L,
+                accountId = acc.id,
+                categoryId = "cat-exp-shopping",
+                description = "Belanja Paralel $round",
+                dateMillis = now,
+                postingKey = "pk-exp-conc-$round",
+                createdAt = now,
+                updatedAt = now
+            )
+            repo.recordTransaction(parentTx)
+            // Pre-existing refund uses 200_000L -> only 300_000L refundable balance remains
+            repo.recordRefund(
+                parentTransactionId = parentTx.id,
+                amount = 200_000L,
+                accountId = acc.id,
+                description = "Refund Awal $round",
+                dateMillis = now + 1L
+            )
+
+            // Launch 6 concurrent 100_000L refunds (600_000L requested vs 300_000L remaining)
+            val equalResults = (1..6).map { idx ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        repo.recordRefund(
+                            parentTransactionId = parentTx.id,
+                            amount = 100_000L,
+                            accountId = acc.id,
+                            description = "Refund Paralel $round-$idx",
+                            dateMillis = now + 10L + idx
+                        )
+                    }
+                }
+            }.awaitAll()
+
+            assertEquals(3, equalResults.count { it.isSuccess })
+            assertEquals(3, equalResults.count { it.isFailure })
+
+            val activeRefunds = db.dao().getActiveRefundsForParent(parentTx.id)
+            assertEquals(4, activeRefunds.size)
+            assertEquals(500_000L, activeRefunds.sumOf { it.amount })
+            assertTrue(activeRefunds.sumOf { it.amount } <= parentTx.amount)
+
+            // Rejected attempts leave zero partial audit logs or orphan ledger entries
+            val refundAuditCount = db.openHelper.readableDatabase.query(
+                "SELECT COUNT(*) FROM audit_logs WHERE action = 'TX_REFUND' AND entityId IN (SELECT id FROM transactions WHERE parentTransactionId = ?)",
+                arrayOf(parentTx.id)
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                cursor.getInt(0)
+            }
+            assertEquals(4, refundAuditCount)
+
+            val expectedBal = 1_000_000L
+            assertEquals(expectedBal, db.dao().getAccountById(acc.id)!!.cachedBalance)
+            assertEquals(expectedBal, repo.computeAccountBalanceSql(acc.id))
+            assertEquals(expectedBal, FinancialEngine.computeAccountBalance(acc.id, db.dao().getAllLedgerEntries()))
+        }
+
+        // Mixed-amount concurrent contention against a tight 250_000L remaining cap
+        val mixAcc = repo.createAccount("Mandiri Mix", AccountType.BANK, 2_000_000L)
+        val mixNow = 1_732_900_000_000L
+        val mixParent = TransactionEntity(
+            id = "tx-exp-mix",
+            type = TransactionType.EXPENSE,
+            status = TransactionStatus.POSTED,
+            amount = 400_000L,
+            accountId = mixAcc.id,
+            categoryId = "cat-exp-food",
+            description = "Makan Tim",
+            dateMillis = mixNow,
+            postingKey = "pk-exp-mix",
+            createdAt = mixNow,
+            updatedAt = mixNow
+        )
+        repo.recordTransaction(mixParent)
+        repo.recordRefund(parentTransactionId = mixParent.id, amount = 150_000L, accountId = mixAcc.id, dateMillis = mixNow + 1L)
+
+        val mixedRequests = listOf(150_000L, 150_000L, 100_000L, 100_000L)
+        val mixedResults = mixedRequests.mapIndexed { idx, amt ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    repo.recordRefund(
+                        parentTransactionId = mixParent.id,
+                        amount = amt,
+                        accountId = mixAcc.id,
+                        description = "Mix Refund #$idx",
+                        dateMillis = mixNow + 10L + idx
+                    )
+                }
+            }
+        }.awaitAll()
+
+        assertTrue(mixedResults.any { it.isSuccess })
+        assertTrue(mixedResults.any { it.isFailure })
+        val mixRefunds = db.dao().getActiveRefundsForParent(mixParent.id)
+        val totalMixRefunded = mixRefunds.sumOf { it.amount }
+        assertTrue("Committed refunds ($totalMixRefunded) must not exceed parent (${mixParent.amount})", totalMixRefunded <= mixParent.amount)
+
+        val expectedMixBal = 2_000_000L - mixParent.amount + totalMixRefunded
+        assertEquals(expectedMixBal, db.dao().getAccountById(mixAcc.id)!!.cachedBalance)
+        assertEquals(expectedMixBal, repo.computeAccountBalanceSql(mixAcc.id))
+        assertEquals(expectedMixBal, FinancialEngine.computeAccountBalance(mixAcc.id, db.dao().getAllLedgerEntries()))
+
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
     }
 }

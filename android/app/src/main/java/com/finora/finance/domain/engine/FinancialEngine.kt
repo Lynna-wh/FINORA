@@ -207,12 +207,37 @@ object FinancialEngine {
         val seenKeys = mutableSetOf<String>()
         val byTx = entries.groupBy { it.transactionId }
 
+        val txById = transactions.associateBy { it.id }
+        val activeRefundSumsByParent = mutableMapOf<String, Long>()
+
         for (tx in transactions) {
             if (tx.accountId !in accountIds) {
                 issues += ReconciliationIssue("HIGH", "INVALID_ACCOUNT_LINK", tx.id, "Akun sumber tidak ditemukan")
             }
             if (isActive(tx) && !seenKeys.add(tx.postingKey)) {
                 issues += ReconciliationIssue("HIGH", "DUPLICATE_POSTING_KEY", tx.id, "Kunci posting duplikat: ${tx.postingKey}")
+            }
+            if (isActive(tx) && tx.type == TransactionType.REFUND) {
+                val parentId = tx.parentTransactionId
+                if (parentId.isNullOrBlank()) {
+                    issues += ReconciliationIssue("HIGH", "ORPHANED_REFUND_PARENT", tx.id, "Refund tidak memiliki transaksi pengeluaran asal")
+                } else {
+                    val parent = txById[parentId]
+                    when {
+                        parent == null -> {
+                            issues += ReconciliationIssue("HIGH", "ORPHANED_REFUND_PARENT", tx.id, "Transaksi asal refund tidak ditemukan")
+                        }
+                        !isActive(parent) -> {
+                            issues += ReconciliationIssue("HIGH", "INVALID_REFUND_PARENT_STATUS", tx.id, "Transaksi asal refund sudah dibatalkan")
+                        }
+                        parent.type != TransactionType.EXPENSE && parent.type != TransactionType.DEBT_INTEREST_PAID -> {
+                            issues += ReconciliationIssue("HIGH", "INVALID_REFUND_PARENT_TYPE", tx.id, "Refund ditautkan ke tipe transaksi ${parent.type.name} yang tidak valid")
+                        }
+                        else -> {
+                            activeRefundSumsByParent[parentId] = (activeRefundSumsByParent[parentId] ?: 0L) + tx.amount
+                        }
+                    }
+                }
             }
             if (isActive(tx)) {
                 val activeRows = byTx[tx.id].orEmpty().filter { !it.isReversed }
@@ -223,6 +248,20 @@ object FinancialEngine {
                 } else if (dr != cr) {
                     issues += ReconciliationIssue("HIGH", "UNBALANCED_TRANSACTION_LEDGER", tx.id, "Debit != Kredit", dr, cr)
                 }
+            }
+        }
+
+        for ((parentId, totalRefunded) in activeRefundSumsByParent) {
+            val parent = txById[parentId]
+            if (parent != null && totalRefunded > parent.amount) {
+                issues += ReconciliationIssue(
+                    "HIGH",
+                    "OVER_REFUNDED_PARENT",
+                    parentId,
+                    "Total refund ($totalRefunded) melebihi nominal transaksi asal (${parent.amount})",
+                    parent.amount,
+                    totalRefunded
+                )
             }
         }
 

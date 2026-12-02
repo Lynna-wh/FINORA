@@ -1,7 +1,6 @@
 package com.finora.finance.core.designsystem
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,7 +15,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.finora.finance.domain.engine.Formatters
@@ -31,7 +32,7 @@ fun FinanceSummaryCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp
@@ -42,10 +43,27 @@ fun FinanceSummaryCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(text = label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(text = value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = valueColor)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = valueColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             if (!sublabel.isNullOrBlank()) {
-                Text(text = sublabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = sublabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -74,36 +92,48 @@ fun BalanceCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                Column {
-                    Text("Total Saldo Tersedia", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Total Saldo Tersedia",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = Formatters.formatIdr(availableCash, hideAmounts),
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                TextButton(onClick = onToggleHide) {
-                    Text(if (hideAmounts) "Tampilkan" else "Sembunyikan")
+                TextButton(
+                    onClick = onToggleHide,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(if (hideAmounts) "Tampilkan" else "Sembunyikan", maxLines = 1)
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("Total Aset", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(Formatters.formatIdr(totalAssets, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Total Aset", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(Formatters.formatIdr(totalAssets, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Column {
-                    Text("Liabilitas", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(Formatters.formatIdr(totalLiabilities, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FinoraTokens.ExpenseCoral)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Liabilitas", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(Formatters.formatIdr(totalLiabilities, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FinoraTokens.ExpenseCoral, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Column {
-                    Text("Kekayaan Bersih", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(Formatters.formatIdr(netWorth, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FinoraTokens.IncomeEmerald)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Kekayaan Bersih", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(Formatters.formatIdr(netWorth, hideAmounts), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FinoraTokens.IncomeEmerald, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -112,6 +142,7 @@ fun BalanceCard(
 
 /**
  * Reference Screen A: Semicircular multicolor spending gauge drawn from real database records.
+ * Adaptive height prevents text collision under large font scaling and compact screen widths.
  */
 @Composable
 fun BudgetGauge(
@@ -135,14 +166,19 @@ fun BudgetGauge(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(165.dp),
-                contentAlignment = Alignment.BottomCenter
+                    .heightIn(min = 165.dp),
+                contentAlignment = Alignment.TopCenter
             ) {
                 val trackColor = MaterialTheme.colorScheme.surfaceVariant
-                Canvas(modifier = Modifier.size(240.dp, 130.dp)) {
+                Canvas(
+                    modifier = Modifier
+                        .widthIn(max = 240.dp)
+                        .fillMaxWidth()
+                        .height(130.dp)
+                ) {
                     val stroke = 20.dp.toPx()
-                    val diameter = size.width - stroke
-                    val topLeft = Offset(stroke / 2f, stroke / 2f)
+                    val diameter = (size.width - stroke).coerceAtLeast(1f)
+                    val topLeft = Offset((size.width - diameter) / 2f, stroke / 2f)
                     val arcSize = Size(diameter, diameter)
                     drawArc(
                         color = trackColor,
@@ -158,8 +194,11 @@ fun BudgetGauge(
                     for (seg in segments.take(6)) {
                         val sweep = ((seg.amount.toFloat() / denom) * 180f).coerceAtMost(360f - start)
                         if (sweep > 0f) {
+                            val segColor = runCatching {
+                                Color(android.graphics.Color.parseColor(seg.colorHex))
+                            }.getOrElse { FinoraTokens.VioletAccent }
                             drawArc(
-                                color = Color(android.graphics.Color.parseColor(seg.colorHex)),
+                                color = segColor,
                                 startAngle = start,
                                 sweepAngle = sweep,
                                 useCenter = false,
@@ -171,13 +210,30 @@ fun BudgetGauge(
                         }
                     }
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Total Pengeluaran", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(Formatters.formatIdr(totalSpent, hideAmounts), fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                Column(
+                    modifier = Modifier
+                        .padding(top = 68.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        "Total Pengeluaran",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        Formatters.formatIdr(totalSpent, hideAmounts),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         if (monthlyLimit > 0L) "Batas ${Formatters.formatIdr(monthlyLimit, hideAmounts)}" else "Batas belum diatur",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -189,47 +245,101 @@ fun BudgetGauge(
 fun FloatingBottomNavigation(
     currentRoute: String,
     onNavigate: (String) -> Unit,
-    onQuickAdd: () -> Unit
+    onQuickAdd: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-        tonalElevation = 4.dp
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+            )
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .testTag("floating_bottom_nav_container")
     ) {
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+                .testTag("floating_bottom_nav_bar"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 4.dp
         ) {
-            IconButton(onClick = { onNavigate("home") }) {
-                Icon(Icons.Rounded.Home, contentDescription = "Beranda", tint = if (currentRoute == "home") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = { onNavigate("transactions") }) {
-                Icon(Icons.Rounded.ReceiptLong, contentDescription = "Transaksi", tint = if (currentRoute == "transactions") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(46.dp)
-                    .background(FinoraTokens.VioletAccent, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onQuickAdd) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Catat Cepat", tint = Color.White)
+                IconButton(
+                    onClick = { onNavigate("home") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Home,
+                        contentDescription = "Beranda",
+                        tint = if (currentRoute == "home") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-            }
-            IconButton(onClick = { onNavigate("budget") }) {
-                Icon(Icons.Rounded.PieChart, contentDescription = "Anggaran", tint = if (currentRoute == "budget") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = { onNavigate("reports") }) {
-                Icon(Icons.Rounded.BarChart, contentDescription = "Laporan", tint = if (currentRoute == "reports") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = { onNavigate("settings") }) {
-                Icon(Icons.Rounded.Person, contentDescription = "Profil", tint = if (currentRoute == "settings") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(
+                    onClick = { onNavigate("transactions") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.ReceiptLong,
+                        contentDescription = "Transaksi",
+                        tint = if (currentRoute == "transactions") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FilledIconButton(
+                        onClick = onQuickAdd,
+                        modifier = Modifier.size(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = FinoraTokens.VioletAccent,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Catat Cepat")
+                    }
+                }
+                IconButton(
+                    onClick = { onNavigate("budget") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.PieChart,
+                        contentDescription = "Anggaran",
+                        tint = if (currentRoute == "budget") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { onNavigate("reports") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.BarChart,
+                        contentDescription = "Laporan",
+                        tint = if (currentRoute == "reports") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { onNavigate("settings") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Person,
+                        contentDescription = "Profil",
+                        tint = if (currentRoute == "settings") FinoraTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

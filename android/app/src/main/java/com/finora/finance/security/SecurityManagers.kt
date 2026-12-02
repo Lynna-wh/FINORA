@@ -22,11 +22,20 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+interface PinManagerContract {
+    fun setPin(pin: String)
+    fun verifyPin(candidate: String, nowMillis: Long = System.currentTimeMillis()): Boolean
+    fun hasPinConfigured(): Boolean
+    fun getFailedAttempts(): Int
+    fun getLockoutRemainingSec(nowMillis: Long = System.currentTimeMillis()): Int
+    fun clearPin()
+}
+
 /**
  * Manages salted PBKDF2-HMAC-SHA256 PIN hashing, failed-attempt cooldowns,
  * and Android Keystore-backed EncryptedSharedPreferences.
  */
-class PinSecurityManager(context: Context) {
+class PinSecurityManager(context: Context) : PinManagerContract {
 
     private val prefs: SharedPreferences = run {
         val masterKey = MasterKey.Builder(context)
@@ -50,7 +59,7 @@ class PinSecurityManager(context: Context) {
         )
     }
 
-    fun setPin(pin: String) {
+    override fun setPin(pin: String) {
         require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hash = pbkdf2(pin.toCharArray(), salt)
@@ -62,7 +71,7 @@ class PinSecurityManager(context: Context) {
             .apply()
     }
 
-    fun verifyPin(candidate: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    override fun verifyPin(candidate: String, nowMillis: Long): Boolean {
         val lockedUntil = prefs.getLong(KEY_LOCKED_UNTIL, 0L)
         if (lockedUntil > nowMillis) return false
 
@@ -82,7 +91,19 @@ class PinSecurityManager(context: Context) {
         return false
     }
 
-    fun clearPin() {
+    override fun hasPinConfigured(): Boolean =
+        !prefs.getString(KEY_HASH, null).isNullOrBlank() &&
+            !prefs.getString(KEY_SALT, null).isNullOrBlank()
+
+    override fun getFailedAttempts(): Int = prefs.getInt(KEY_FAILED, 0)
+
+    override fun getLockoutRemainingSec(nowMillis: Long): Int {
+        val lockedUntil = prefs.getLong(KEY_LOCKED_UNTIL, 0L)
+        if (lockedUntil <= nowMillis) return 0
+        return ((lockedUntil - nowMillis + 999L) / 1000L).toInt().coerceAtLeast(0)
+    }
+
+    override fun clearPin() {
         prefs.edit().clear().apply()
     }
 
@@ -99,14 +120,23 @@ class PinSecurityManager(context: Context) {
     }
 }
 
-object BiometricAuthHelper {
-    fun canAuthenticate(context: Context): Boolean {
+interface BiometricAuthenticator {
+    fun canAuthenticate(context: Context): Boolean
+    fun prompt(
+        activity: FragmentActivity,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    )
+}
+
+object BiometricAuthHelper : BiometricAuthenticator {
+    override fun canAuthenticate(context: Context): Boolean {
         val manager = BiometricManager.from(context)
         return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    fun prompt(
+    override fun prompt(
         activity: FragmentActivity,
         onSuccess: () -> Unit,
         onError: (String) -> Unit

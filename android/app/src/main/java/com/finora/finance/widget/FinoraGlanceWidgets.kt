@@ -128,7 +128,8 @@ private suspend fun loadWidgetData(context: Context): WidgetSnapshotData = withC
 
 private fun launchAppIntent(context: Context, targetRoute: String, quickType: String? = null): Intent =
     Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        action = "com.finora.finance.WIDGET_ACTION_${targetRoute}_${quickType ?: "DEFAULT"}"
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, targetRoute)
         if (quickType != null) putExtra(FinoraWidgetConstants.EXTRA_QUICK_TX_TYPE, quickType)
     }

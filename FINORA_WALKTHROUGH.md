@@ -883,3 +883,382 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
   - **`VERIFIED` / `PARTIALLY VERIFIED` / `NOT TESTED` / `BLOCKED`:** **0 modul** masing-masing
   - **Total Keseluruhan:** **23 modul** (`14 + 9 = 23`), seluruh kode `M01–M23` terhitung tepat satu kali dan konsisten dengan matriks status.
 - **Status Workspace:** Hanya `FINORA_WALKTHROUGH.md` yang diperbarui tanpa menghapus atau mengubah riwayat sebelumnya; `0` perubahan pada kode aplikasi, Gradle, workflow, maupun konfigurasi, serta **belum di-commit atau di-push**. Menunggu persetujuan eksplisit Anda untuk memulai implementasi perbaikan.
+
+---
+
+# FINORA — P0 FOUNDATION REMEDIATION
+
+**Tanggal Eksekusi Lokal:** `2026-11-30T10:15 PST`  
+**Baseline GitHub yang Digunakan:** `Lynna-wh/FINORA` branch `main` commit `144d9747de6d1767bd79b18bd659b85a666772e3` + dokumen audit komprehensif 23 modul terkoreksi (`14 BUG FOUND + 9 NOT IMPLEMENTED = 23 modul`) di workspace.  
+**Status Git:** Lokal/workspace saja — **belum di-commit dan belum di-push**.
+
+## 1. Temuan Audit yang Ditangani pada P0
+
+- **P0.1 (`BUG-002`, `BUG-011`):** Tumpang tindih `FloatingBottomNavigation` dengan *gesture bar* / *3-button system navigation bar*, ketiadaan `enableEdgeToEdge()`, ketiadaan `imePadding()`, target sentuh `< 48.dp` pada tombol `+`, serta risiko *clipping/overlap* di lebar `320dp` dan `fontScale` besar pada `BalanceCard` dan `BudgetGauge`.
+- **P0.2 (`BUG-001` stabilitas navigasi, `BUG-010`, `BUG-011`):** `onQuickAdd` menumpuk rute duplikat tanpa `launchSingleTop`, `LazyColumn` belum memakai `key` & `rememberLazyListState()`, layar non-beranda tidak *scrollable*, dan `MainActivity` belum membaca `EXTRA_QUICK_TX_TYPE` maupun `onNewIntent()`.
+- **P0.3 (`BUG-003`, `BUG-004`, `BUG-010` bypass):** `PinSecurityManager` & `BiometricAuthHelper` tidak terpasang saat startup/foreground, `FLAG_SECURE` di-hardcode permanen tanpa membaca `AppSettingsEntity.screenshotPrivacyEnabled`, serta `QuickActionsWidget` / `NotificationActionReceiver` tidak terlindungi oleh gerbang kunci startup.
+- **P0.4 (`BUG-008`, `BUG-011` tema):** Instalasi baru Room tidak melakukan seeding idempoten untuk `AppSettingsEntity`, kategori transaksi default Indonesia, dan `EmergencyFundConfigEntity`; tema dikunci ke `darkTheme = true` dan `hideAmounts` tidak tersimpan ke database.
+- **P0.5 (`BUG-007`, `BUG-013`, plus audit `PlanningEngine`):** Potensi tabrakan PK `ledger_entries` akibat `System.currentTimeMillis()` di `editTransaction`, `recordTransaction`/`editTransaction`/`markSubscriptionPaid` tidak menegakkan `allowOverdraft`, `isActive`, & `isArchived`, `deleteTransaction` meninggalkan `REFUND` anak yatim, `syncAccountBalance` memuat seluruh tabel `ledger_entries`, dan `markSubscriptionPaid` tidak menandai `net_worth_snapshots` menjadi *stale*.
+
+## 2. Root Cause, File yang Diubah/Dibuat & Keputusan Teknis
+
+| Area | File Dibuat / Diubah | Root Cause & Solusi Teknis |
+| :--- | :--- | :--- |
+| **P0.1 Edge-to-Edge & Responsivitas** | `MainActivity.kt`, `core/designsystem/Components.kt` | `MainActivity` mewarisi `FragmentActivity` (wajib untuk `BiometricPrompt`) dan memanggil `enableEdgeToEdge()` secara dinamis sesuai tema. `Scaffold` memakai `contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)`; `FloatingBottomNavigation` menerapkan `WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(Horizontal + Bottom)` di luar visual card agar jelas di atas mode gestur, 3-tombol, dan *landscape cutout* tanpa *double-insetting*; `NavHost` menerapkan `.padding(padding).consumeWindowInsets(padding).imePadding()`. `FloatingBottomNavigation` memakai 6 slot `weight(1f)` + `FilledIconButton(48.dp)`, `BalanceCard` memakai `weight(1f)` pada kolom stat, dan `BudgetGauge` memakai `heightIn(min = 165.dp)` + `runCatching` pada `Color.parseColor`. |
+| **P0.2 Stabilitas Navigasi** | `MainActivity.kt`, `widget/FinoraGlanceWidgets.kt`, `notification/NotificationActionReceiver.kt` | Penambahan helper `navigateTopLevel()` (`popUpTo(findStartDestination()) { saveState = true }`, `launchSingleTop = true`, `restoreState = true`) untuk tab, Dashboard quick actions, dan `+` (`onQuickAdd`). `startDestination` tetap `"home"` agar *back stack* konsisten, sementara intent widget (`action` unik + `FLAG_ACTIVITY_SINGLE_TOP`) dan notifikasi diproses via `onCreate` & `onNewIntent` hanya setelah aplikasi terbuka (tidak terkunci). `LazyColumn` memakai `rememberLazyListState()` dan `key = { it.id }`; seluruh rute lain dibungkus `verticalScroll(rememberScrollState())`. |
+| **P0.3 Keamanan & Privasi** | `ui/security/PinLockScreen.kt` *(Baru)*, `security/SecurityManagers.kt`, `MainActivity.kt` | Ditambahkan `PinLockScreen` (keypad 4–8 digit, indikator progres, hitungan mundur lockout, tombol & pemicu otomatis `BiometricAuthHelper.prompt` jika aktif dan tersedia, tanpa PIN default/bypass). `FinoraViewModel` menahan render konten finansial sampai `SettingsLoadState.isLoaded == true` agar tidak terjadi kebocoran *frame* awal, menegakkan `isLocked = true` saat startup jika `pinEnabled = true`, mengunci ulang di `onStart` jika selisih `onStop` (non-konfigurasi) `>= autoLockTimeoutSec`, dan mempertahankan kunci di rotasi layar. `applyScreenshotPrivacyFlag(window, settings.screenshotPrivacyEnabled)` mengikat `FLAG_SECURE` secara reaktif ke DB + disediakan UI pengaturan Tema, `hideAmounts`, `screenshotPrivacyEnabled`, PIN, dan Biometrik pada rute `settings`. |
+| **P0.4 Seeding & Konfigurasi DB** | `data/local/DefaultSeedData.kt` *(Baru)*, `data/local/FinoraDatabase.kt`, `data/repository/FinoraRepository.kt`, `MainActivity.kt` | Ditambahkan `DefaultSeedData` (14 kategori baku Indonesia, `AppSettingsEntity` default, `EmergencyFundConfigEntity` default), `FinoraDatabase.seedCallback()` (`INSERT OR IGNORE` di `onCreate`), serta `FinoraRepository.ensureInitialSeed()` (idempoten via `OnConflictStrategy.IGNORE`, tidak menimpa data/pengaturan pengguna). `FinoraTheme`, `FLAG_SECURE`, `hideAmounts`, dan widget membaca langsung dari `app_settings` Room, dan mutasi repository memicu `FinoraWidgetUpdater.updateAllWidgets`. Tidak diperlukan perubahan versi skema Room (tetap `version = 3`, `MIGRATION_1_2` dan `MIGRATION_2_3` terpelihara). |
+| **P0.5 Integritas Repository & Audit Engine** | `data/local/FinoraDatabase.kt`, `data/repository/FinoraRepository.kt`, `domain/engine/FinancialEngine.kt` | `editTransaction` kini memakai `UUID.randomUUID()` untuk setiap baris ledger baru + reversal ID, memvalidasi `amount > 0`, jumlah refund tertaut, dan aturan akun. `recordTransaction`, `recordRefund`, dan `markSubscriptionPaid` memvalidasi `isActive && !isArchived` dan `allowOverdraft` secara atomik di dalam `db.withTransaction`. `deleteTransaction` menghapus transaksi `REFUND` anak dan entri ledger-nya secara atomik dalam transaksi yang sama serta menyinkronkan ulang saldo semua akun terdampak. `syncAccountBalance` memakai query agregasi SQL `computeAccountBalanceFromLedger(accountId)` menggunakan indeks `Index("accountId", "dateMillis")`. `FinancialEngine.runReconciliationAudit` juga mendeteksi `ORPHANED_REFUND_PARENT`. Audit pada `PlanningEngine.kt` memastikan seluruh rumus deterministik integer `Long` Rupiah tetap utuh tanpa perubahan rumus tak disengaja. |
+| **Pengujian P0** | `test/.../FoundationP0UnitTest.kt` *(Baru)*, `androidTest/.../FinoraDatabaseTest.kt`, `androidTest/.../FinoraComposeUiTest.kt` | Penambahan unit test JVM (`DefaultSeedData`, auto-lock timeout, validasi rute, `ORPHANED_REFUND_PARENT`, kompatibilitas `PlanningEngine`) dan instrumentation test (`seed idempotency`, 20x rapid `editTransaction`, guard `allowOverdraft`/nonaktif/arsip atomik, cascade delete refund, paritas saldo SQL vs engine, navigasi quick action, `WindowInsets` clearance `FloatingBottomNavigation`, toggle `FLAG_SECURE`, dan alur kunci PIN startup). |
+
+## 3. Status Eksekusi Pengujian & Build Aktual
+
+*Catatan kejujuran lingkungan:* Kontainer workspace saat ini tidak menyediakan JDK, Gradle runtime, Android SDK, maupun Android Emulator (`java`, `gradle`, `adb` tidak terpasang), serta `commit`/`push` dilarang pada gerbang ini. Oleh karena itu seluruh pengujian kompilasi & runtime berstatus **BLOCKED / NOT RUN** di lingkungan lokal hingga dijalankan di GitHub Actions atau perangkat Android SDK.
+
+| Jenis Uji / Tahap | Target | Status Aktual | Alasan / Catatan |
+| :--- | :--- | :--- | :--- |
+| Pemeriksaan sintaks & keseimbangan blok statis (Python scan) | 24 berkas `.kt` | **PASS** *(non-compiler check)* | Pemindaian deklarasi `package` dan keseimbangan `{}`/`()` pada 24 berkas `.kt` bersih. |
+| `./gradlew :app:assembleDebug` | Debug APK | **BLOCKED** (`NOT RUN`) | Tidak ada JDK 17 & Android SDK di kontainer. |
+| `./gradlew :app:testDebugUnitTest` | `FinancialEngineTest`, `PlanningAndSecurityUnitTest`, `FoundationP0UnitTest` | **BLOCKED** (`NOT RUN`) | Tidak ada JDK 17 / Gradle runtime di kontainer. |
+| `./gradlew :app:connectedDebugAndroidTest` | `FinoraDatabaseTest`, `FinoraComposeUiTest`, `FinoraWidgetAndNotificationTest`, `FinoraAndroidPerformanceTest` | **BLOCKED** (`NOT RUN`) | Tidak ada Android SDK / Emulator / `adb` di kontainer. |
+| Uji Perangkat Fisik Pasca-P0 | Gesture nav, 3-tombol nav, PIN, Biometrik, `FLAG_SECURE`, 320dp, font scaling | **NOT RUN** | Belum dikompilasi menjadi APK baru karena perubahan masih lokal dan belum di-push ke CI. |
+
+## 4. Dampak Terhadap 23 Modul (`M01–M23`)
+
+- Perubahan P0 **tidak menghapus atau merusak modul apa pun** (`M01–M23` tetap utuh, skema Room tetap v3 kompatibel dengan migrasi v1->v2->v3).
+- Fondasi bersama (`WindowInsets` & edge-to-edge, stabilitas navigasi, gerbang PIN/biometrik, `FLAG_SECURE` dinamis, seeding kategori & pengaturan default, integritas ledger & saldo SQL) langsung memperkuat keandalan `M01`, `M02`, `M03`, `M04`, `M05`, `M12`, `M15`, `M16`, `M18`, `M20`, `M22`, dan `M23`.
+- **Sisa Pekerjaan Terencana (Belum Masuk Scope P0):**
+  - **P1:** Formulir nyata Tambah/Edit Dompet (`BUG-001`), UI CRUD lengkap modul `M01–M15` (`BUG-005`), mapper impor CSV/XLSX & sanitasi formula ekspor CSV/`>` XLSX (`BUG-014`).
+  - **P2:** Layar penuh modul `M16–M21` (`BUG-005`), `ScheduledBackupWorker` snapshot penuh + konstruktor standar (`BUG-006`), evaluasi pengingat `RecurringAndReminderWorker` + penjadwalan `WorkManager` + `POST_NOTIFICATIONS` (`BUG-009`), perbaikan forecast hari ke-0/berulang (`BUG-012`), serta cross-check ledger utang di `runReconciliationAudit` (`BUG-015`).
+
+## 5. Gate Recommendation
+
+- **Status Gate P0:** **`PARTIAL`** *(Implementasi kode, skema seeding, perbaikan UI insets/keamanan/repository, pengujian P0, dan dokumentasi walkthrough telah selesai di workspace tanpa memodifikasi workflow/Gradle; namun verifikasi kompilasi APK debug, unit test JVM, instrumentation test emulator, serta uji perangkat fisik nyata masih tertunda sampai kode disinkronkan ke GitHub Actions CI & diuji di perangkat).*
+- **Rekomendasi Langkah Berikutnya:** Tinjau diff lokal P0 ini; setelah disetujui untuk commit/push, jalankan GitHub Actions (`assembleDebug`, `testDebugUnitTest`, dan `connectedDebugAndroidTest` dengan `run_instrumentation=true`), lalu verifikasi APK hasil CI di perangkat fisik (gesture nav, 3-button nav, PIN/Biometric, `FLAG_SECURE`) sebelum masuk ke fase **P1**.
+
+---
+
+# FINORA — P0 CRITICAL DEFECT REMEDIATION v2
+
+**Tanggal Remediasi Lokal:** `2026-12-01`  
+**Baseline Audit:** `Lynna-wh/FINORA` branch `main` commit `144d9747de6d1767bd79b18bd659b85a666772e3` + implementasi fondasi P0 + hasil Independent Review.  
+**Status Git:** Lokal/workspace saja — **0 commit, 0 push**, tidak ada perubahan pada Gradle, dependency, workflow `.github/workflows/android-build.yml`, ataupun skema/versi database Room (`version = 3`).
+
+## 1. Ringkasan Perbaikan Enam Temuan Audit (`HIGH-01` s.d. `MEDIUM-03`)
+
+| ID Temuan | Root Cause Terkonfirmasi | Solusi Terarah yang Diimplementasikan | Berkas & Lokasi Utama |
+| :--- | :--- | :--- | :--- |
+| **`HIGH-01`** | `initialLockResolved` memblokir penguncian ketika `pinEnabled` berubah `false -> true` saat `ViewModel` hidup dan tidak selalu mempertahankan konsistensi status kunci di rotasi/recreation; `BiometricAuthHelper` merupakan object statis tanpa abstraksi uji deterministik. | Menambahkan pelacakan transisi `lastEffectivePinEnabled` (`null -> initial`, `false -> true` mengunci seketika, `true -> true` mempertahankan status kunci/terbuka melewati `recreate()`, `!effectivePinEnabled -> false`); mengekstrak `interface BiometricAuthenticator` pada `SecurityManagers.kt` dengan `FinoraApp.biometricAuthenticator` agar UI test biometrik deterministik tanpa mengubah perilaku produksi `BiometricAuthHelper`. | `MainActivity.kt`, `SecurityManagers.kt`, `PinLockScreen.kt`, `FinoraComposeUiTest.kt` |
+| **`HIGH-02`** | `FinoraViewModel.init` melakukan silent unlock (`_isLocked = false`) ketika `observeSettings()` mengemisikan `null`, serta menyinkronkan seeding dan read pengaturan tanpa status eksplisit saat database/Keystore error atau tidak sinkron. | Menambahkan `StartupSecurityPhase` (`LOADING`, `FRESH_INSTALL_WITHOUT_PIN`, `SETTINGS_AVAILABLE`, `PIN_CONFIGURED`, `SECURITY_CONFIGURATION_MISMATCH`, `SETTINGS_DATABASE_ERROR`) dan fungsi murni `resolveStartupSecurityState()`. Seeding `ensureInitialSeed()` dijalankan penuh pada `Dispatchers.IO` sebelum koleksi `observeSettings()`, kegagalan DB/Keystore atau `null` pasca-seed bersifat **fail-closed** (`security_error_screen` dengan tombol `Coba Lagi` + `FLAG_SECURE` aktif), dan ketidakcocokan `pinEnabled` vs Keystore memaksa gerbang kunci. | `MainActivity.kt`, `FoundationP0UnitTest.kt` |
+| **`HIGH-03`** | `FinoraRepository.editTransaction` (memindahkan akun/menurunkan `INCOME`/mengubah tujuan `TRANSFER`/mengedit `REVERSED`/`VOIDED`) dan `deleteTransaction` (menghapus `INCOME`/`TRANSFER` masuk setelah dana terpakai) belum menegakkan `allowOverdraft` untuk semua akun terdampak. | `editTransaction` menolak status `REVERSED`/`VOIDED`, memvalidasi `REFUND` & parent-nya, mencatat `preEditBalances` seluruh akun lama & baru, dan membatalkan transaksi Room secara atomik bila `newBal < 0L && newBal < preBal` pada akun `allowOverdraft = false`. `deleteTransaction` mencatat `preDeleteBalances` akun utama + refund anak dan menolak secara atomik bila saldo akun terdampak turun di bawah nol dengan `allowOverdraft = false`. | `data/repository/FinoraRepository.kt`, `FinoraDatabaseTest.kt` |
+| **`MEDIUM-01`** | `ACTION_SNOOZE_REMINDER` menunda jatuh tempo di database sebelum otentikasi ketika `pinEnabled = true`; `MainActivity` memakai `mutableStateOf` lokal yang hilang saat `recreate()`, mengabaikan konteks target `ACTION_RECORD_PAYMENT`, dan belum mengeksekusi aksi tertunda pasca-unlock secara idempoten. | `NotificationActionReceiver` mengembalikan `DEFERRED_PIN_LOCKED` untuk `ACTION_SNOOZE_REMINDER` saat `pinEnabled = true` dan meneruskan `EXTRA_DEFERRED_ACTION`, `EXTRA_NOTIFICATION_ID`, `EXTRA_TARGET_KIND`, `EXTRA_TARGET_ID`. `FinoraViewModel` menyimpan `pendingNotificationAction`, `activeNotificationContext`, dan `consumedNotificationTokens`, mengeksekusi aksi tertunda hanya setelah `!isLocked && isLoaded` dengan token dedup + penghapusan intent extras agar `recreate()` tidak mengulang aksi, serta menampilkan banner konteks `tx_notification_context_banner` di rute `transactions`. | `notification/NotificationActionReceiver.kt`, `MainActivity.kt`, `FinoraWidgetAndNotificationTest.kt`, `FinoraComposeUiTest.kt` |
+| **`MEDIUM-02`** | `PinSecurityManager` (PBKDF2 100k iterasi + `EncryptedSharedPreferences`) dijalankan sinkron di main thread (`MainActivity` & Settings); ketika DB `pinEnabled = true` tetapi Keystore PIN hilang, tombol submit tetap nonaktif tanpa jalur pemulihan terkontrol (deadlock permanen). | Memindahkan seluruh operasi `pinManager` (`hasPinConfigured`, `verifyPin`, `setPin`, `clearPin`, lockout sync) ke `Dispatchers.IO` (`isVerifyingPin`, `errorNonce` mereset input saat gagal). Menambahkan alur pemulihan `pin_mismatch_notice` + `pin_recovery_button` + dialog konfirmasi dua-langkah di `PinLockScreen` & `FinoraViewModel.recoverMissingKeystorePin` (mempertahankan data Room & backup, menulis `AuditLogEntity`, dan mengatur PIN baru tanpa default PIN/bypass). | `ui/security/PinLockScreen.kt`, `MainActivity.kt`, `data/repository/FinoraRepository.kt`, `FinoraComposeUiTest.kt` |
+| **`MEDIUM-03`** | `FLAG_SECURE` tidak selalu aktif ketika lock screen muncul jika sebelumnya user mematikan `screenshotPrivacyEnabled`; menonaktifkan proteksi screenshot tidak meminta konfirmasi PIN saat PIN aktif; serta `SystemBarStyle.light(..., TRANSPARENT)` berisiko ikon bar tidak terbaca pada API 26–28 mode terang. | Menambahkan `computeEffectiveScreenshotPrivacy()` yang memaksa `FLAG_SECURE = true` selama `!isLoaded`, `isLocked`, `SETTINGS_DATABASE_ERROR`, atau `SECURITY_CONFIGURATION_MISMATCH`; menambahkan dialog konfirmasi PIN (`screenshot_privacy_pin_dialog`) ketika menonaktifkan blokir screenshot saat `pinEnabled && hasPinConfigured`; serta menyediakan `resolveLightSystemBarDarkScrim()` (`0x801B1B1B`) untuk `SystemBarStyle.light` pada API 26–28. | `MainActivity.kt`, `FoundationP0UnitTest.kt`, `FinoraComposeUiTest.kt` |
+
+## 2. Daftar Berkas yang Dimodifikasi pada Remediasi v2
+
+1. `android/app/src/main/java/com/finora/finance/MainActivity.kt`
+2. `android/app/src/main/java/com/finora/finance/data/repository/FinoraRepository.kt`
+3. `android/app/src/main/java/com/finora/finance/notification/NotificationActionReceiver.kt`
+4. `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt`
+5. `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt`
+6. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt`
+7. `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt`
+8. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt`
+9. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt`
+10. `FINORA_WALKTHROUGH.md` *(penambahan bagian ini tanpa menghapus riwayat)*
+
+## 3. Matriks Pengujian Regresi & Status Build v2
+
+*Keterbukaan lingkungan:* Kontainer lokal tidak memiliki JDK, Gradle runtime, Android SDK, maupun emulator (`java`, `gradle`, `kotlinc`, `adb` tidak tersedia). Oleh karena itu seluruh kompilasi Gradle dan eksekusi test berstatus **`BLOCKED` / `NOT RUN`** di lokal dan wajib dieksekusi di GitHub Actions CI setelah review & sinkronisasi disetujui.
+
+| Nama Tes / Perintah | Cakupan Temuan | Status Lokal | Cara Verifikasi di GitHub Actions CI |
+| :--- | :--- | :--- | :--- |
+| `FoundationP0UnitTest` (8 metode JVM unit test) | `HIGH-02`, `MEDIUM-01`, `MEDIUM-03`, `DefaultSeedData`, auto-lock, rute | **NOT RUN** *(no JDK)* | `./gradlew :app:testDebugUnitTest --tests com.finora.finance.FoundationP0UnitTest` |
+| `FinoraDatabaseTest` (13 metode instrumentation test) | `HIGH-03` (edit/delete overdraft, transfer dest, `REVERSED`/`VOIDED`, `allowOverdraft = true`, cascade refund, migrasi) | **NOT RUN** *(no SDK/emu)* | `./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.finora.finance.FinoraDatabaseTest` |
+| `FinoraWidgetAndNotificationTest` (3 metode instrumentation test) | `MEDIUM-01` (snooze + mark-paid PIN guard, context `ACTION_RECORD_PAYMENT`, widget providers) | **NOT RUN** *(no SDK/emu)* | `./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.finora.finance.FinoraWidgetAndNotificationTest` |
+| `FinoraComposeUiTest` (10 metode Compose UI test) | `HIGH-01`, `HIGH-02`, `MEDIUM-01`, `MEDIUM-02`, `MEDIUM-03` (biometrik cancel/success, live lock + recreate, keystore recovery, `FLAG_SECURE`, deferred notif) | **NOT RUN** *(no SDK/emu)* | `./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.finora.finance.FinoraComposeUiTest` |
+| Build APK & Seluruh Unit Test | `./gradlew :app:assembleDebug :app:testDebugUnitTest` | **BLOCKED** | Jalankan workflow `.github/workflows/android-build.yml` (dengan `run_instrumentation=true` untuk emulator API 35). |
+
+## 4. Risiko Tersisa & Rekomendasi Gerbang v2
+
+- **Risiko Tersisa:**
+  1. Seluruh kode v2 dan 34+ kasus uji baru baru diverifikasi secara statis (belum dikompilasi oleh `kotlinc`/AGP maupun dieksekusi di emulator API 26/35).
+  2. Modul P1/P2 (`BUG-001` Tambah Dompet lengkap, `BUG-005` layar CRUD M03–M21, `BUG-006`/`BUG-009` worker nyata, `BUG-012`/`BUG-014`/`BUG-015`) sengaja tidak disentuh agar scope tetap terarah hanya pada 6 temuan P0 v2.
+- **Rekomendasi Gate:** **`PARTIAL`** — Perubahan kode & cakupan tes untuk seluruh 6 temuan (`HIGH-01` s.d. `MEDIUM-03`) lengkap secara lokal, namun gerbang rilis penuh menunggu persetujuan review independen, sinkronisasi GitHub, dan eksekusi hijau pada workflow GitHub Actions (`assembleDebug`, `testDebugUnitTest`, dan `connectedDebugAndroidTest`).
+
+---
+
+# FINORA — P0 v3 TARGETED SECURITY & DATA INTEGRITY REMEDIATION
+
+**Tanggal Remediasi Lokal:** `2026-12-01`  
+**Baseline:** `Lynna-wh/FINORA` branch `main` commit `144d9747de6d1767bd79b18bd659b85a666772e3` + implementasi P0 & P0 v2 + hasil Independent Source-Code Review P0 v2.  
+**Status Git:** Lokal/workspace saja — **0 commit, 0 push**, tanpa perubahan pada Gradle, dependency, `.github/workflows/android-build.yml`, ataupun versi skema database Room (`version = 3`).
+
+## 1. Remediasi Enam Temuan Review P0 v2
+
+| No. | Temuan Review | Root Cause & Solusi Terarah | Berkas & Komponen Utama |
+| :--- | :--- | :--- | :--- |
+| **1 (A)** | `NotificationActionReceiver` tidak memakai effective PIN security state dan berpotensi melewati PIN saat `SECURITY_CONFIGURATION_MISMATCH` atau DB `settings` tidak tersedia. | Menambahkan `resolveNotificationPinGuardState()` & `executeNotificationActionWithGuard()` yang bersifat **fail-closed**: eksekusi langsung hanya diizinkan bila `storedSettings != null`, bebas error DB/Keystore, `storedSettings.pinEnabled == false`, dan Keystore tidak memiliki PIN (`!hasKeystorePin`). Bila kondisi keamanan aktif atau tidak pasti (`pinEnabled == true`, mismatch Keystore vs DB, `settings == null`, error baca DB, atau exception Keystore), aksi `MARK_SUBSCRIPTION_PAID` & `SNOOZE_REMINDER` ditunda ke `NotificationActionStore` dan diteruskan ke `MainActivity` hingga otentikasi PIN/Biometrik selesai. `ACTION_RECORD_PAYMENT` selalu diteruskan ke `MainActivity` dengan konteks lengkap tanpa memutasi saldo. | `notification/NotificationActionReceiver.kt`, `MainActivity.kt` (`FinoraApp`), `FoundationP0UnitTest.kt`, `FinoraWidgetAndNotificationTest.kt` |
+| **2 (B)** | `REFUND` dapat diedit dengan `parentTransactionId = null` atau parent bertipe tidak valid. | Menambahkan helper transaksional `validateRefundParentInTransaction()` yang dipakai konsisten pada `recordTransaction`, `recordRefund`, dan `editTransaction`. `editTransaction` menolak `parentTransactionId` `null`/kosong, self-parenting, parent hilang/nonaktif (`REVERSED`/`VOIDED`), parent bukan `EXPENSE`/`DEBT_INTEREST_PAID`, konversi tipe dari/ke `REFUND`, dan total refund melebihi nominal parent. Saat `editTransaction` memindahkan `parentTransactionId`, total refund parent lama dan parent baru dihitung ulang serta diverifikasi terhadap batas masing-masing. `FinancialEngine.runReconciliationAudit` diperluas untuk mendeteksi `ORPHANED_REFUND_PARENT`, `INVALID_REFUND_PARENT_STATUS`, `INVALID_REFUND_PARENT_TYPE`, dan `OVER_REFUNDED_PARENT`. | `data/repository/FinoraRepository.kt`, `domain/engine/FinancialEngine.kt`, `FoundationP0UnitTest.kt`, `FinoraDatabaseTest.kt` |
+| **3 (C)** | Deferred notification action dapat hilang atau dianggap selesai meskipun eksekusi gagal (juga pasca `recreate()` / OS process death). | Menambahkan `NotificationActionStore` berbasis `SharedPreferences.commit()` + serialisasi JSON dan pengecekan idempoten DB via `FinoraDao.getAuditLogById("aud-notif-{hash}")` di `FinoraRepository`. Aksi tertunda dan `activeRecordPaymentContext` ditulis ke disk sebelum intent extras dibersihkan, dipulihkan di `FinoraViewModel.init`, dan tidak ditandai `COMPLETED` maupun membatalkan notifikasi saat operasi repository gagal (status tetap `PENDING` dengan `attemptCount`/`lastError` serta banner coba ulang di Home). `ACTION_RECORD_PAYMENT` bertahan melewati `recreate()` & process death hingga ditutup (`clearNotificationContext`). | `notification/NotificationActionStore.kt` *(Baru)*, `data/local/FinoraDatabase.kt`, `data/repository/FinoraRepository.kt`, `notification/NotificationActionReceiver.kt`, `MainActivity.kt`, `FinoraComposeUiTest.kt`, `FinoraWidgetAndNotificationTest.kt` |
+| **4 (D)** | `consumedNotificationTokens` memiliki akses lintas thread yang tidak konsisten. | Seluruh pembacaan dan penulisan `consumedNotificationTokens` di `FinoraViewModel` disinkronkan menggunakan `synchronized(consumedNotificationTokens)`, dipadukan dengan `NotificationActionStore` (thread-safe `synchronized(lock)`) dan `notificationExecutionMutex` (`Mutex`) untuk eksekusi aksi tunggal meski intent identik dikirim paralel/berulang saat `PENDING` maupun sesudah `COMPLETED`. | `MainActivity.kt`, `notification/NotificationActionStore.kt`, `FinoraComposeUiTest.kt`, `FinoraWidgetAndNotificationTest.kt` |
+| **5 (E)** | Biometric unlock pada `SECURITY_CONFIGURATION_MISMATCH` belum menyelaraskan kembali pengaturan PIN. | Pada `onBiometricAuthenticated()` (dan `submitPin()`) saat `StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH`, sistem memverifikasi keberadaan PIN di Keystore, menyelaraskan `app_settings.pinEnabled = true` via `repo.updateSettings` di `Dispatchers.IO` tanpa menghapus Keystore PIN ataupun data Room/backup, dan baru membuka kunci serta berpindah ke `StartupSecurityPhase.PIN_CONFIGURED` jika sinkronisasi DB berhasil; jika gagal, UI tetap terkunci dalam state mismatch dengan pesan galat. | `MainActivity.kt`, `FinoraComposeUiTest.kt` |
+| **6 (F)** | Recovery PIN belum mencegah double submission. | Menambahkan state `recoveryBusy` + guard atomik `AtomicBoolean` di `PinLockScreen` (menonaktifkan checkbox konfirmasi, input PIN, tombol simpan, dan tombol batal serta menampilkan indikator progres `"Menyimpan..."` selama recovery berjalan, lalu memulihkan tombol saat sukses/gagal) bersama guard `recoveryInFlight: AtomicBoolean` di `FinoraViewModel.recoverMissingKeystorePin`. | `ui/security/PinLockScreen.kt`, `MainActivity.kt`, `FinoraPinLockScreenUiTest.kt` *(Baru)* |
+
+## 2. Keputusan Teknis & Tanpa Perubahan Skema Room
+
+- **Mengapa `NotificationActionStore` (`SharedPreferences.commit()`) + `audit_logs` daripada menambah tabel/versi Room baru:** Versi skema Room dikunci pada `version = 3` (`FoundationP0UnitTest.verifyDefaultSeedDataAndMigrationsPreserveContracts` dan migrasi v1->v2->v3) serta harus menghindari perubahan skema yang tidak perlu. Menyimpan antrean aksi notifikasi pada `NotificationActionStore` menjaga kompatibilitas skema Room `v3`, menjamin persistensi sinkron saat Room `app_settings` gagal dibaca atau proses OS dimatikan, serta memadukan dedup DB melalui baris `audit_logs` (`aud-notif-<sha256-24>`) di dalam `db.withTransaction` yang sudah ada.
+
+## 3. Ringkasan Berkas P0 v3 & Status Pengujian
+
+- **Berkas Baru (2):**
+  1. `android/app/src/main/java/com/finora/finance/notification/NotificationActionStore.kt`
+  2. `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt`
+- **Berkas Dimodifikasi (10 kode/test + walkthrough ini):**
+  1. `android/app/src/main/java/com/finora/finance/data/local/FinoraDatabase.kt`
+  2. `android/app/src/main/java/com/finora/finance/domain/engine/FinancialEngine.kt`
+  3. `android/app/src/main/java/com/finora/finance/data/repository/FinoraRepository.kt`
+  4. `android/app/src/main/java/com/finora/finance/notification/NotificationActionReceiver.kt`
+  5. `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt`
+  6. `android/app/src/main/java/com/finora/finance/MainActivity.kt`
+  7. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt`
+  8. `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt`
+  9. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt`
+  10. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt`
+- **Status Build & Uji Aktual:** Kontainer workspace tidak memiliki JDK, Gradle runtime, Android SDK, maupun emulator (`java`, `gradle`, `adb` tidak tersedia). Seluruh kompilasi APK debug, unit test JVM (`testDebugUnitTest`), dan instrumentation test (`connectedDebugAndroidTest`) berstatus **`BLOCKED` / `NOT RUN`** di lokal sampai dieksekusi oleh GitHub Actions CI / emulator Android.
+- **Rekomendasi Gate P0 v3:** **`PARTIAL`** — Remediasi kode dan cakupan tes untuk temuan A–F selesai di workspace lokal tanpa commit/push dan tanpa perubahan skema Room v3, Gradle, maupun workflow; **belum dapat dinyatakan selesai/disetujui** sebelum melewati independent source-code review lanjutan serta build dan pengujian hijau di GitHub Actions CI.
+
+---
+
+# FINORA — P0 v3 MEDIUM FINDINGS REMEDIATION & FINAL VERIFICATION
+
+**Tanggal Remediasi Lokal:** `2026-12-01`  
+**Baseline:** State lokal `FINORA` P0 v3 (`Lynna-wh/FINORA` branch `main` + implementasi P0, P0 v2, & P0 v3 + hasil Independent Source Code Audit P0 v3).  
+**Status Git & Konfigurasi:** Workspace lokal saja (**bukan repositori `.git` di kontainer ini**, **0 commit, 0 push**); skema Room tetap **`version = 3`** (`MIGRATION_1_2`, `MIGRATION_2_3` tidak diubah); `android/app/build.gradle.kts`, `android/gradle/libs.versions.toml`, dan `.github/workflows/android-build.yml` **tidak dimodifikasi**.
+
+## 1. Perbaikan Tiga Temuan Medium Audit (`MED-01`, `MED-02`, `MED-03`)
+
+| ID Temuan | Root Cause yang Terkonfirmasi | Solusi Terarah & Garis Besar Perubahan | Berkas Terkait |
+| :--- | :--- | :--- | :--- |
+| **`MED-01`** | `FinoraViewModel` hanya menyimpan satu item kepala (`_pendingNotificationAction`), tidak mengosongkan antrean `PENDING` lanjutan secara otomatis pasca-unlock, dan menjalankan pembacaan/penulisan sinkron `SharedPreferences.commit()` pada main thread di `init`, `enqueueLaunchIntent`, `clearNotificationContext`, `retryPendingNotificationAction`, dan `dismissPendingNotificationAction`. | 1. Menambahkan `getPendingActions()` terurut FIFO (`createdAtMillis`) di `NotificationActionStore`.<br>2. Memindahkan seluruh baca/tulis store dari main thread ke `Dispatchers.IO` di dalam `notificationExecutionMutex` (`restorePersistedNotificationStateAsync`, `enqueueLaunchIntent`, `clearNotificationContext`, `retryPendingNotificationAction`, `dismissPendingNotificationAction`), dengan `clearLaunchIntentExtras(intent)` di `Dispatchers.Main` hanya setelah persistensi sukses.<br>3. Mengganti `processPendingNotificationIfUnlocked` menjadi `drainPendingNotificationsIfUnlocked` dengan loop sekuensial terbatas (`MAX_NOTIFICATION_DRAIN_PER_PASS = 64`) yang memeriksa ulang `isUnlockedAndSecurityReady` pada tiap iterasi, menjaga urutan FIFO, berhenti bila terjadi kegagalan (`recordFailure` mempertahankan sisa antrean `PENDING`) atau relock di tengah antrean, dan mempertahankan navigasi konteks aktif `ACTION_RECORD_PAYMENT`. | `NotificationActionStore.kt`, `MainActivity.kt`, `FinoraComposeUiTest.kt` |
+| **`MED-02`** | `NotificationActionStore` mengabaikan nilai balik boolean `SharedPreferences.Editor.commit()` dan menelan kegagalan `json.decodeFromString` dengan mengembalikan snapshot kosong sehingga berisiko menghilangkan data/token dedup `COMPLETED` secara diam-diam. | 1. Mengekstrak `NotificationSnapshotStorage` + `SharedPreferencesNotificationStorage` yang melacak `lastCommittedSnapshotRaw` & `lastWriteFailed` agar kebocoran cache `mMap` in-memory `SharedPreferencesImpl` saat `commit() == false` tidak pernah menimpa snapshot valid sebelumnya.<br>2. Mengubah API mutasi store mengembalikan `Result<...>` dan memancarkan `lastPersistenceError: StateFlow<NotificationStoreError?>` (`notification_persistence_error_banner` di Home).<br>3. Saat JSON rusak, `readSnapshotLocked()` mencadangkan payload rusak asli terlebih dahulu ke `corrupted_snapshot_v1`, melakukan pemulihan selektif berbasis validasi ketat (`hasRequiredActionKeys`, `isValidRecoveredAction`, `hasRequiredContextKeys`, `isValidRecoveredContext`) tanpa mengarang kolom wajib dan memprioritaskan `COMPLETED` atas `PENDING`.<br>4. `NotificationActionReceiver` membatalkan peluncuran Activity dan mutasi Room bila `enqueuePendingIfAbsent` gagal, serta hanya membatalkan notifikasi/menyegarkan widget bila `markCompleted` berhasil. | `NotificationActionStore.kt`, `NotificationActionReceiver.kt`, `MainActivity.kt`, `FoundationP0UnitTest.kt`, `FinoraWidgetAndNotificationTest.kt` |
+| **`MED-03`** | (a) Proteksi batas total `REFUND <= parent.amount` belum diuji di bawah kontensi konkurensi Room/SQLite nyata; (b) `FinoraViewModel.recoverMissingKeystorePin` menetapkan `lastEffectivePinEnabled = true` terlalu dini sebelum DB sukses dan menurunkan `recoveryInFlight` sebelum pembaruan state/unlock selesai, serta belum diuji konkurensi nyata pada `FinoraViewModel`. | 1. Memperbaiki urutan pembaruan `FinoraViewModel.recoverMissingKeystorePin()` agar `lastEffectivePinEnabled = true`, `_settingsState.update`, dan `_isLocked.value = false` dieksekusi di dalam `try` hanya saat `attempt.isSuccess` dan sebelum `finally { recoveryInFlight.set(false) }`.<br>2. Mengekstrak `interface PinManagerContract` (`SecurityManagers.kt`) dan provider injeksi uji internal `FinoraApp.pinManagerProvider` + `onRepositoryMutatedHook` (`MainActivity.kt`) tanpa mengubah perilaku produksi.<br>3. Menambahkan uji kontensi konkurensi SQLite/Room (`testConcurrentRecordRefundContentionRespectsParentCapAtomically`) serta uji konkurensi single-flight, kegagalan DB tengah jalan, dan retry pada `FinoraViewModel.recoverMissingKeystorePin` (`testViewModelRecoverMissingKeystorePinConcurrencySingleFlightFailureAndRetry`). | `SecurityManagers.kt`, `MainActivity.kt`, `FinoraDatabaseTest.kt`, `FinoraComposeUiTest.kt` |
+
+## 2. Berkas yang Dimodifikasi pada Fase Remediasi Medium P0 v3
+
+1. `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt`
+2. `android/app/src/main/java/com/finora/finance/notification/NotificationActionStore.kt`
+3. `android/app/src/main/java/com/finora/finance/notification/NotificationActionReceiver.kt`
+4. `android/app/src/main/java/com/finora/finance/MainActivity.kt`
+5. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt`
+6. `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt`
+7. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt`
+8. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt`
+9. `FINORA_WALKTHROUGH.md` *(penambahan bagian ini tanpa menghapus atau mengubah baris 1–1031)*
+
+## 3. Tes Baru & Pembaruan Tes
+
+- **JVM Unit Test (`FoundationP0UnitTest.kt`):**
+  1. `verifyNotificationActionStoreCommitFailurePreservesPreviousSnapshotAndPropagatesError`
+  2. `verifyNotificationActionStoreCorruptedJsonQuarantinesOriginalAndRecoversValidEntriesSafely`
+  3. `verifyNotificationActionStoreConcurrentEnqueueAndCompletionIsSerializedAndLossless`
+- **Instrumentation Database Test (`FinoraDatabaseTest.kt`):**
+  4. `testConcurrentRecordRefundContentionRespectsParentCapAtomically`
+- **Instrumentation Receiver/Notification Test (`FinoraWidgetAndNotificationTest.kt`):**
+  5. `testReceiverDoesNotLaunchOrMutateWhenStoreCommitFails`
+  6. `testReceiverCorruptedJsonRecoveryPreservesCompletedTokensAndDoesNotTouchRoom`
+- **Instrumentation Compose/ViewModel UI Test (`FinoraComposeUiTest.kt`):**
+  7. `testMultiItemNotificationQueueDrainsSequentiallyInOrderAfterPinUnlockAndSurvivesRecreation`
+  8. `testMultiItemQueueFirstFailurePreservesSecondItemForRetryAndStopsOnRelock`
+  9. `testViewModelRecoverMissingKeystorePinConcurrencySingleFlightFailureAndRetry`
+  *(Serta penyesuaian `composeRule.waitUntil(...)` pada pengujian async I/O di `FinoraComposeUiTest.kt`).*
+
+## 4. Status Build, Pengujian & Verifikasi Statis Aktual
+
+*Kejujuran lingkungan eksekusi:* Kontainer ini **tidak** memiliki `java`/`javac` (JDK), `gradle`, `kotlinc`, Android SDK, `adb`, ataupun emulator (`which java javac gradle kotlinc adb sdkmanager` seluruhnya kosong).
+
+| Pemeriksaan | Target | Status Aktual | Catatan |
+| :--- | :--- | :--- | :--- |
+| Pemindaian sintaks & keseimbangan delimiter statis (Python) | 26 berkas `.kt` (`main`, `test`, `androidTest`) | **PASS** *(non-compiler check)* | Seluruh berkas hasil edit bersih dari mismatch `{}`/`()`/`[]` maupun `package`; pengecekan pemanggil `NotificationActionStore` memastikan penanganan `Result`. |
+| Audit regresi kode sumber (Temuan A–F P0 v2 + Keamanan) | `NotificationActionReceiver`, `NotificationActionStore`, `MainActivity`, `FinoraRepository`, `FinancialEngine`, `PinLockScreen`, `SecurityManagers` | **PASS** *(static audit)* | Fail-closed PIN/Keystore, validasi parent `REFUND`, persistensi `Result` & quarantine JSON, `synchronized(consumedNotificationTokens)`, `biometric` mismatch sync DB, `recoveryInFlight` & pemulihan aman terkonfirmasi utuh. |
+| `./gradlew :app:assembleDebug` | Debug APK | **BLOCKED / NOT RUN** | Tidak ada JDK 17 / Android SDK di kontainer. |
+| `./gradlew :app:testDebugUnitTest` | Unit tests JVM | **BLOCKED / NOT RUN** | Tidak ada JDK 17 / Gradle runtime di kontainer. |
+| `./gradlew :app:connectedDebugAndroidTest` | Instrumentation & Compose UI tests | **BLOCKED / NOT RUN** | Tidak ada Android SDK / Emulator / `adb` di kontainer. |
+
+## 5. Risiko Tersisa & Rekomendasi Gerbang
+
+- **Risiko Tersisa:** Seluruh perubahan kode sumber dan 9 skenario uji baru belum dikompilasi oleh Kotlin/AGP dan belum dieksekusi di JVM atau emulator API 35 karena keterbatasan kontainer.
+- **Status Skema Database Room:** Tetap `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3` tidak berubah).
+- **Status Git:** 0 commit, 0 push, belum disinkronkan ke GitHub.
+- **Keputusan Gerbang:** **`READY FOR INDEPENDENT REVIEW`** (`PARTIAL` hingga tinjauan independen menyetujui perubahan dan workflow `.github/workflows/android-build.yml` lulus `assembleDebug`, `testDebugUnitTest`, dan `connectedDebugAndroidTest` dengan `run_instrumentation=true`).
+
+---
+
+# FINORA — P0 v3 TARGETED MED-04 REMEDIATION & RE-VERIFICATION
+
+**Tanggal:** 2026-12-01  
+**Cakupan:** Remediasi terarah terhadap **FINDING MED-04** (menutup banner error persistensi di Home tidak boleh menghapus cadangan JSON rusak yang dikarantina), penambahan pengujian unit & UI Compose, verifikasi regresi penuh terhadap `MED-01`, `MED-02`, `MED-03`, serta temuan P0 v2 `A–F`, dan pembaruan paket bukti sumber independen **`FINORA_P0_V3_MED04_REVIEW.zip`**.
+
+## 1. Root Cause & Perbaikan `MED-04`
+
+- **Root Cause:** Sebelumnya, `FinoraViewModel.clearNotificationPersistenceError()` (`MainActivity.kt:619–626`) memanggil `actionStore.clearCorruptedSnapshotBackup()`, sehingga tombol **"Tutup"** pada banner Home (`notif_persistence_error_dismiss_button`, `MainActivity.kt:1444–1449`) menghapus payload JSON asli yang dikarantina di kunci `corrupted_snapshot_v1`.
+- **Perbaikan Terarah (`MainActivity.kt:619–626`):** Menghapus pemanggilan `actionStore.clearCorruptedSnapshotBackup()` dari `clearNotificationPersistenceError()`. Kini `clearNotificationPersistenceError()` hanya memanggil `actionStore.clearPersistenceError()` dan mengatur `_notificationPersistenceError.value = null`.
+- **Operasi Penyimpanan Terpisah (`NotificationActionStore.kt:444–492`):**
+  - `clearPersistenceError()` (`490–492`) hanya membersihkan `_lastPersistenceError.value = null` tanpa menyentuh `corrupted_snapshot_v1`.
+  - `retryRecoveryFromCorruptedPayload()` (`444–477`) tetap dapat membaca payload terkarantina dari `storage.readCorruptedRaw()`, memulihkan entri valid dengan tetap mempertahankan prioritas `COMPLETED > PENDING`, serta tidak melakukan penghapusan destruktif otomatis.
+  - `clearCorruptedSnapshotBackup()` (`479–488`) tetap dipertahankan sebagai operasi penyimpanan eksplisit tersendiri dan terkonfirmasi tidak dipanggil di mana pun pada kode produksi atau tombol `"Tutup"` mana pun.
+
+## 2. Berkas yang Dimodifikasi pada Fase `MED-04`
+
+1. `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`619–626`, serta pergeseran -1 baris dari baris `623` ke bawah; banner Home di `1427–1453`).
+2. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` (`582–687`: penambahan unit test `MED-04`).
+3. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` (`34`, `1375–1517`: penambahan Compose UI instrumentation test `MED-04`).
+4. `FINORA_WALKTHROUGH.md` *(penambahan seksi ini pada akhir berkas; seluruh riwayat baris 1–1094 dipertahankan utuh)*.
+
+## 3. Pengujian Baru `MED-04` & Status Eksekusi Aktual
+
+- **JVM Unit Test (`FoundationP0UnitTest.kt:582–687`):**
+  - `verifyDismissingPersistenceErrorPreservesQuarantinedBackupForSubsequentRecoveryAndDedup()` — Memverifikasi karantina payload rusak (`corrupted_snapshot_v1`), memanggil `clearPersistenceError()`, memastikan `lastPersistenceError == null` sementara `storage.corruptedRaw` dan `getCorruptedSnapshotBackup()` tetap identik byte-per-byte, menguji `retryRecoveryFromCorruptedPayload()` berikutnya terhadap snapshot yang memiliki `PENDING` basi untuk token yang sudah `COMPLETED` (`COMPLETED > PENDING` tetap menang, tanpa pembersihan destruktif otomatis), memverifikasi propagasi kegagalan `commit=false` pada `clearCorruptedSnapshotBackup()`, dan memastikan cadangan hanya terhapus saat `clearCorruptedSnapshotBackup()` dipanggil secara eksplisit dengan commit sukses.
+- **Instrumentation Compose UI Test (`FinoraComposeUiTest.kt:1375–1517`):**
+  - `testDismissingPersistenceErrorBannerPreservesQuarantinedBackupAndRetryRecovery()` — Memakai `MainActivity`, `FinoraViewModel`, `NotificationActionStore`, `NotificationSnapshotStorage`, dan Room nyata: memuat payload JSON campuran (`COMPLETED` + `PENDING` valid + entri rusak), memverifikasi `notification_persistence_error_banner` muncul sementara token `COMPLETED` tidak memutar ulang pembayaran dan `PENDING` snooze berjalan sekali, menekan tombol `"Tutup"` (`notif_persistence_error_dismiss_button`), memverifikasi banner & error hilang namun `testStorage.corrupted` serta `getCorruptedSnapshotBackup()` tetap utuh byte-per-byte, lalu memanggil `retryRecoveryFromCorruptedPayload()` dan memastikan `hadCorruptedPayload == true`, `recoveredActionCount == 2`, dedup `COMPLETED > PENDING` tetap terjaga, dan cadangan tetap utuh.
+
+| Pemeriksaan | Target | Status Aktual | Catatan |
+| :--- | :--- | :--- | :--- |
+| Pemindaian sintaks & keseimbangan delimiter statis (Python) | 26 berkas `.kt` + pemindaian pemanggil `NotificationActionStore` | **PASS** *(non-compiler check)* | Tidak ada mismatch pada `MainActivity.kt`, `NotificationActionStore.kt`, `FoundationP0UnitTest.kt`, `FinoraComposeUiTest.kt`, dan berkas lainnya; `clearCorruptedSnapshotBackup()` terkonfirmasi tidak dipanggil dari kode produksi/UI. |
+| Audit regresi kode sumber (`MED-01`–`MED-04`, P0 v2 `A–F`, Room `v3`) | Seluruh kelas inti & test P0 v3 | **PASS** *(static source audit)* | Antrean FIFO & I/O non-main `MED-01`, semantik commit/quarantine `MED-02`, atomisitas refund & single-flight `recoverMissingKeystorePin` `MED-03`, pelestarian backup `MED-04`, serta kontrol `A–F` dan Room `version = 3` terkonfirmasi utuh. |
+| `./gradlew :app:assembleDebug` | Debug APK | **BLOCKED / NOT RUN** | Kontainer tidak memiliki JDK (`java`/`javac`), `gradle`, atau Android SDK. |
+| `./gradlew :app:testDebugUnitTest` | Unit tests JVM | **BLOCKED / NOT RUN** | Kontainer tidak memiliki JDK 17 / Gradle runtime. |
+| `./gradlew :app:connectedDebugAndroidTest` | Instrumentation & Compose UI tests | **BLOCKED / NOT RUN** | Kontainer tidak memiliki Android SDK / Emulator / `adb`. |
+
+## 4. Pengemasan Bukti Sumber Terbaru & Status Gerbang
+
+- **Arsip Baru:** `FINORA_P0_V3_MED04_REVIEW.zip` (berisi 43 berkas workspace terkini + `INDEPENDENT_REVIEW_INDEX.md` + `FILE_INTEGRITY_MANIFEST.txt`, total 45 entri).
+- **Keterbatasan Lingkungan:** Tidak ada direktori `.git` di kontainer dan belum ada eksekusi Gradle/emulator lokal; arsip lama `FINORA_P0_V3_INDEPENDENT_REVIEW.zip` dibiarkan utuh tanpa diubah.
+- **Status Akhir:** **`READY FOR CHATGPT INDEPENDENT RE-REVIEW — NOT APPROVED FOR GITHUB SYNC.`**
+
+---
+
+# FINORA — P0 v3 MED-04 TEST CORRECTION & MED-05 PARTIAL COMPLETED RECOVERY FIX
+
+**Tanggal:** 2026-12-01  
+**Cakupan:** Perbaikan determinisme uji instrumentasi `MED-04` (`FinoraComposeUiTest.kt`) dan remediasi **FINDING MED-05** (`NotificationActionStore.kt`: pemulihan aman token `COMPLETED` parsial saat JSON rusak) beserta uji unit deterministik (`FoundationP0UnitTest.kt`), audit regresi penuh, dan pengemasan **`FINORA_P0_V3_FINAL_REVIEW.zip`**.
+
+## 1. Perbaikan Uji Instrumentasi `MED-04` (`FinoraComposeUiTest.kt:1375–1558`)
+
+- **Root Cause:** Pengujian `testDismissingPersistenceErrorBannerPreservesQuarantinedBackupAndRetryRecovery()` sebelumnya memanggil `composeRule.activityRule.scenario.recreate()` (`1481`) dengan asumsi `FinoraViewModel.init` (`restorePersistedNotificationStateAsync()`) akan berjalan ulang terhadap `testStorage` yang baru disuntikkan. Pada Android Jetpack, rekreasi Activity mempertahankan `ViewModelStore`, sehingga `ViewModel` lama bertahan dan tidak memicu pembacaan ulang.
+- **Koreksi Deterministik (`1478–1557`):**
+  1. Menyuntikkan `testStorage` ke `app.notificationActionStore.setStorageForTest(testStorage)`.
+  2. Memanggil `runBlocking(Dispatchers.IO) { app.notificationActionStore.restoreSnapshot() }` secara eksplisit sehingga payload rusak benar-benar diproses, dikarantina, dan memancarkan `lastPersistenceError`.
+  3. Menunggu kolektor `StateFlow` `FinoraViewModel` yang aktif menampilkan banner `notification_persistence_error_banner` (`code == "CORRUPTED_JSON_RECOVERED"`).
+  4. Menekan tombol Home nyata `"Tutup"` (`notif_persistence_error_dismiss_button` -> `FinoraViewModel.clearNotificationPersistenceError()`), lalu memverifikasi banner hilang dan `vm.notificationPersistenceError.value == null`.
+  5. Memastikan cadangan terkarantina `testStorage.corrupted` / `getCorruptedSnapshotBackup()` utuh byte-per-byte.
+  6. Mensimulasikan regresi `PENDING` basi untuk `doneToken` di `testStorage.raw`, lalu memanggil `retryRecoveryFromCorruptedPayload()` dan memastikan `COMPLETED > PENDING` tetap menang serta cadangan tetap utuh.
+  7. Memverifikasi tidak ada mutasi finansial yang tidak disengaja (`cachedBalance == 2_000_000L`, `lastPaidCycleKey == null`, `nextDueMillis == now`, `transactions.isEmpty()`).
+
+## 2. Root Cause & Implementasi `MED-05` (`NotificationActionStore.kt`)
+
+- **Root Cause:** `hasRequiredActionKeys()` (`NotificationActionStore.kt`) menerima entri `COMPLETED` yang hanya memiliki `token`, `action`, dan `status`, namun `recoverValidSnapshotEntries()` tetap memanggil `json.decodeFromJsonElement<StoredNotificationAction>(obj)`. Karena `StoredNotificationAction` menuntut `navTarget`, `targetKind`, `targetId`, dan `notificationId` (tanpa default), objek `COMPLETED` parsial selalu gagal didekodekan dan hilang dari hasil pemulihan — berisiko memungkinkan entri `PENDING` basi untuk token yang sama dijalankan ulang.
+- **Implementasi (`NotificationActionStore.kt:13, 289–415, 489–529`):**
+  - Menambahkan ekstraktor aman `JsonObject.optNonBlankString`, `optInt`, `optLong` (`339–346`) serta `decodeRecoveredAction(obj)` (`348–384`), dan menyelaraskan `hasRequiredActionKeys(obj)` (`386–402`) agar dipanggil konsisten di cabang `actionsArray` (`289`) maupun cabang fallback `extractBalancedJsonObjects` (`309`).
+  - Untuk objek ber-status `"COMPLETED"` dengan `token` non-kosong: mencoba `json.decodeFromJsonElement<StoredNotificationAction>(obj)` terlebih dahulu; jika gagal karena field routing/target/numerik hilang atau rusak, membuat placeholder minimal `COMPLETED` dengan `token` asli persis, `status = StoredNotificationStatus.COMPLETED`, `action = obj.optNonBlankString("action") ?: "COMPLETED"`, `navTarget = obj.optNonBlankString("navTarget") ?: ""`, `targetKind = obj.optNonBlankString("targetKind") ?: ""`, `targetId = obj.optNonBlankString("targetId") ?: ""`, `notificationId = obj.optInt("notificationId") ?: -1`, `lastError = null`, **tanpa** mengarang ID target, ID akun, atau data finansial apa pun.
+  - Validasi ketat untuk entri `PENDING` tetap utuh (`action` non-kosong di `SUPPORTED_ACTIONS`, `targetId`, `targetKind`, `navTarget`, integer `notificationId`).
+  - Memastikan placeholder `COMPLETED` aman melewati serialisasi `writeSnapshotLocked()`, deserialisasi `restoreSnapshot()` (termasuk simulasi rekreasi proses), `enqueuePendingIfAbsent()`, `getCompletedTokens()`, tidak pernah muncul di `getPendingActions()` / `getFirstPendingAction()`, dan selalu mengalahkan `PENDING` di `recoverValidSnapshotEntries()` maupun `retryRecoveryFromCorruptedPayload()` (`499–515`).
+
+## 3. Berkas yang Dimodifikasi pada Fase Ini & Pengujian Baru
+
+1. `android/app/src/main/java/com/finora/finance/notification/NotificationActionStore.kt` (`13`, `289–311`, `339–415`, `500–507`).
+2. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` (`688–894`: penambahan 2 unit test `MED-05`).
+3. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` (`1478–1557`: koreksi lifecycle uji `MED-04`).
+4. `FINORA_WALKTHROUGH.md` *(penambahan seksi ini pada akhir berkas; baris 1–1138 tidak diubah)*.
+
+- **JVM Unit Tests Baru (`FoundationP0UnitTest.kt:688–894`):**
+  1. `verifyPartialCompletedTokenRecoversAcrossOrderingCurrentPendingAndProcessRecreation()` — Menguji entri `COMPLETED` minimal (`token`, `action`, `status`) dengan `PENDING` di sebelum **dan** sesudahnya pada payload rusak, `COMPLETED` penuh & `PENDING` penuh tetap pulih, `PENDING` parsial tetap ditolak, `targetId`/`targetKind`/`navTarget` kosong & `notificationId == -1` (tidak dikarang), masuk ke `isCompleted` & `getCompletedTokens`, diblokir di `enqueuePendingIfAbsent`, tidak pernah masuk `getPendingActions`, bertahan melewati rekreasi `NotificationActionStore(storage)` (simulasi process death), `MED-04` backup tetap utuh, dan `retryRecoveryFromCorruptedPayload()` mempromosikan `COMPLETED` di atas `PENDING` basi di snapshot saat ini.
+  2. `verifyPartialCompletedRecoveryWorksInMalformedOuterJsonAndRejectsPartialPending()` — Menguji pemulihan `COMPLETED` minimal melalui cabang fallback `extractBalancedJsonObjects` saat outer JSON rusak sintaks sekaligus memastikan `PENDING` parsial tetap ditolak.
+
+## 4. Status Verifikasi & Regresi Aktual
+
+| Pemeriksaan | Target | Status Aktual | Catatan |
+| :--- | :--- | :--- | :--- |
+| Pemindaian sintaks & keseimbangan delimiter statis (Python, termasuk string interpolation `${...}`) | 26 berkas `.kt` (`main`, `test`, `androidTest`) | **PASS** *(non-compiler check)* | 0 error pada seluruh 26 berkas `.kt`. |
+| Audit regresi sumber (`MED-01`–`MED-05`, P0 v2 `A–F`, Room `v3`) | Seluruh kelas inti & test | **PASS** *(static source audit)* | Pelestarian backup `MED-04`, placeholder `COMPLETED` `MED-05`, FIFO & non-main I/O `MED-01`, commit/quarantine `MED-02`, atomic refund & single-flight `recoverMissingKeystorePin` `MED-03`, kontrol `A–F`, Room `version = 3` utuh. |
+| `./gradlew :app:assembleDebug` | Debug APK | **BLOCKED / NOT RUN** | Tidak ada JDK / Gradle runtime / Android SDK di kontainer. |
+| `./gradlew :app:testDebugUnitTest` | JVM Unit Tests | **BLOCKED / NOT RUN** | Tidak ada JDK / Gradle runtime di kontainer. |
+| `./gradlew :app:connectedDebugAndroidTest` | Instrumentation & Compose UI Tests | **BLOCKED / NOT RUN** | Tidak ada Android SDK / Emulator / `adb` di kontainer. |
+
+- **Git & Kebijakan Perubahan:** 0 commit, 0 push, 0 sync; Room schema tetap `version = 3`, Gradle & `.github/workflows/android-build.yml` tidak disentuh.
+- **Paket Sumber Terbaru:** `FINORA_P0_V3_FINAL_REVIEW.zip`.
+- **Status Akhir:** **`READY FOR FINAL CHATGPT INDEPENDENT SOURCE REVIEW — NOT APPROVED FOR GITHUB SYNC.`**
+
+---
+
+# FINORA — P0 v3 MED-06 FINAL STORAGE COMMIT INTEGRITY REMEDIATION
+
+**Tanggal:** 2026-12-01  
+**Cakupan:** Remediasi **FINDING MED-06** pada `SharedPreferencesNotificationStorage` (`NotificationActionStore.kt`) untuk mencegah kebocoran mutasi in-memory `SharedPreferencesImpl` lintas-kunci saat `commit()` gagal, penambahan simulator backend & 6 rangkaian uji unit deterministik (`FoundationP0UnitTest.kt`), audit pemanggil produksi & regresi menyeluruh (`MED-01`–`MED-05`, P0 v2 `A–F`), serta pengemasan **`FINORA_P0_V3_FINAL_REVIEW_V2.zip`**.
+
+## 1. Root Cause `MED-06`
+
+- `SharedPreferences.Editor.commit()` pada Android `SharedPreferencesImpl` memperbarui `mMap` di memori sebelum penulisan ke disk selesai. Jika flush disk gagal (`commit() == false`), `mMap` tetap mengandung mutasi gagal tersebut.
+- Sebelumnya, `SharedPreferencesNotificationStorage` hanya melacak `lastCommittedSnapshotRaw` & `lastWriteFailed` (`NotificationActionStore.kt`), sehingga:
+  1. `writeCorruptedRaw()` dan `readCorruptedRaw()` tidak dilindungi cadangan nilai terkomit terakhir (`lastCommittedCorruptedRaw`).
+  2. `clearAll()` yang gagal meninggalkan `mMap` kosong di memori tanpa memulihkan kunci lain pada commit berikutnya.
+  3. Commit yang berhasil pada satu kunci (misalnya `writeCorruptedRaw`) tetap mewarisi mutasi gagal kunci lain (`KEY_SNAPSHOT` atau `clear()`) di `mMap` dan menuliskannya ke disk.
+
+## 2. Implementasi Terarah (`NotificationActionStore.kt:4, 102–228`)
+
+- Mempertahankan `interface NotificationSnapshotStorage` (`93–99`) secara penuh.
+- Menambahkan abstraksi internal minimal `NotificationPreferencesEditor`, `NotificationPreferencesBackend`, dan `AndroidNotificationPreferencesBackend` (`102–143`) agar perilaku nyata `SharedPreferences` tetap identik di produksi dan dapat diuji secara deterministik di JVM.
+- Memperkeras `SharedPreferencesNotificationStorage` (`145–228`) sebagai satu mekanisme state terkomit koheren di bawah `synchronized(storageLock)`:
+  - Melacak **`lastCommittedSnapshotRaw`** dan **`lastCommittedCorruptedRaw`** sekaligus flag **`inMemoryDirty`**.
+  - `readSnapshotRaw()` (`159–161`) dan `readCorruptedRaw()` (`171–173`) mengembalikan nilai terkomit otoritatif saat `inMemoryDirty == true` sehingga mutasi gagal di memori tidak pernah terbaca.
+  - Setiap penulisan (`writeSnapshotRaw` `163–169`, `writeCorruptedRaw` `175–181`, `clearAll` `183–189`) melalui `commitFullStateLocked()` (`191–221`) selalu menuliskan nilai baru kunci target **sekaligus** nilai terkomit otoritatif kunci lainnya (`KEY_SNAPSHOT` & `KEY_CORRUPTED_SNAPSHOT`) ke `Editor` sebelum `commit()` (atau `clear()` penuh untuk `clearAll()`).
+  - Kedua cache `lastCommittedSnapshotRaw` dan `lastCommittedCorruptedRaw` (serta pembersihan `inMemoryDirty = false`) hanya diperbarui jika `editor.commit()` bernilai `true`; jika gagal atau melempar exception, `inMemoryDirty = true` tetap aktif dan nilai terkomit sebelumnya dipertahankan tanpa pernah mengubah kegagalan menjadi sukses.
+
+## 3. Berkas yang Dimodifikasi & Pengujian Baru (`MED-06`)
+
+1. `android/app/src/main/java/com/finora/finance/notification/NotificationActionStore.kt` (`4`, `102–228`).
+2. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` (`15–18`, `906–1240`: `SimulatedSharedPreferencesDisk` / `SimulatedSharedPreferencesBackend` yang mensimulasikan `mMap` memory-first & flush seluruh `mMap`, plus 6 test `MED-06`).
+3. `FINORA_WALKTHROUGH.md` *(penambahan seksi ini pada akhir berkas; baris `1–1191` dipertahankan utuh)*.
+
+- **JVM Unit Tests Baru (`FoundationP0UnitTest.kt:977–1240`):**
+  1. `verifySharedPreferencesStorageFailedSnapshotWriteDoesNotLeakIntoSubsequentCorruptedBackupCommit` (**Skenario A** — gagal tulis snapshot `C`, verifikasi bacaan `(A, B)`, tulis backup `B2` sukses -> `C` tidak bocor ke disk).
+  2. `verifySharedPreferencesStorageFailedBackupDeleteDoesNotDeleteBackupOnSubsequentSnapshotCommit` (**Skenario B** — gagal `writeCorruptedRaw(null)`, verifikasi bacaan `(A, B)`, tulis snapshot `C` sukses -> backup `B` tetap bertahan di disk).
+  3. `verifySharedPreferencesStorageFailedBackupWriteDoesNotPersistOnSubsequentSnapshotCommit` (**Skenario C** — gagal `writeCorruptedRaw("B")` dari `null`, verifikasi bacaan `(A, null)`, tulis snapshot `C` sukses -> `B` tidak ikut tersimpan).
+  4. `verifySharedPreferencesStorageFailedClearAllPreservesBothKeysAcrossSubsequentWrites` (**Skenario D** — gagal `clearAll()`, verifikasi `(A, B)` terjaga lalu tulis snapshot `C` / backup `D` tetap melestarikan kunci lainnya pada disk & backend baru).
+  5. `verifySharedPreferencesStorageRepeatedFailuresAndConcurrentReadsWritesNeverLeak` (**Skenario E** — kegagalan berulang multi-kunci diikuti pemulihan + uji konkurensi `Dispatchers.IO`).
+  6. `verifyRealSharedPreferencesStorageWithNotificationActionStorePreservesMed04AndMed05AcrossCommitFailures` (**Skenario F** — integrasi nyata `SharedPreferencesNotificationStorage` + `NotificationActionStore` mencakup `MED-04` dan placeholder `MED-05` melewati kegagalan `clearCorruptedSnapshotBackup()`, `enqueuePendingIfAbsent()`, `markCompleted()`, dan restart backend).
+
+## 4. Audit Regresi, Keterbatasan Runtime & Status Git
+
+- **Audit Pemanggil Produksi:** Seluruh pemanggil `writeSnapshotRaw()` (`NotificationActionStore.kt:350`), `writeCorruptedRaw()` (`287`, `616`), `clearAll()` (`813` — hanya dipanggil pada test cleanup), dan `clearCorruptedSnapshotBackup()` (`615–624` — 0 pemanggil UI/produksi) terkonfirmasi memeriksa nilai balik/Result secara ketat tanpa menganggap kegagalan sebagai sukses.
+- **Audit Regresi (`MED-01`–`MED-05`, P0 v2 `A–F`, Room `v3`):** Antrean FIFO & I/O non-main `MED-01`, quarantine & Result `MED-02`, atomisitas refund & single-flight recovery `MED-03`, pelestarian backup `MED-04`, placeholder `COMPLETED` `MED-05`, seluruh kontrol `A–F`, Room `version = 3`, Gradle, dan `.github/workflows/android-build.yml` terkonfirmasi utuh.
+
+| Pemeriksaan | Target | Status Aktual | Catatan |
+| :--- | :--- | :--- | :--- |
+| Pemindaian sintaks & keseimbangan delimiter statis (Python, termasuk `${...}`) | 26 berkas `.kt` (`main`, `test`, `androidTest`) | **PASS** *(non-compiler check)* | 0 error pada seluruh 26 berkas `.kt`. |
+| Audit regresi kode sumber & pemanggil | `NotificationActionStore`, `SharedPreferencesNotificationStorage`, seluruh modul P0 v3 | **PASS** *(static source audit)* | Konsistensi mutasi commit-state & seluruh kontrol P0 v3 terkonfirmasi utuh. |
+| `./gradlew :app:assembleDebug` | Debug APK | **BLOCKED / NOT RUN** | Tidak ada JDK / Gradle runtime / Android SDK di kontainer. |
+| `./gradlew :app:testDebugUnitTest` | JVM Unit Tests | **BLOCKED / NOT RUN** | Tidak ada JDK / Gradle runtime di kontainer. |
+| `./gradlew :app:connectedDebugAndroidTest` | Instrumentation & Compose UI Tests | **BLOCKED / NOT RUN** | Tidak ada Android SDK / Emulator / `adb` di kontainer. |
+
+- **Status Git:** Tidak ada `.git` di kontainer; **0 commit, 0 push, 0 sync ke GitHub.**
+- **Arsip Final:** `FINORA_P0_V3_FINAL_REVIEW_V2.zip`
+- **Status Akhir:** **`READY FOR FINAL CHATGPT INDEPENDENT SOURCE REVIEW — NOT APPROVED FOR GITHUB SYNC.`**
+
+---
+
+# FINORA — P0 v3 APPROVED SOURCE PREPARATION FOR MANUAL GITHUB SYNC
+
+**Tanggal:** 2026-12-01  
+**Repository / Target Branch:** `Lynna-wh/FINORA` · `main`  
+**Approved Review Archive:** `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`179,974` bytes · SHA-256: `2b30dc81e636943bcbd9c988cea9294d6429936e5a85dacf6445085a1e9b2d3f`)
+
+## 1. Status Verifikasi Kesesuaian Sumber P0
+
+- **Kesesuaian Arsip Disetujui:** Seluruh 43 berkas sumber, konfigurasi Gradle, resource Android, skema Room, test, dan workflow pada workspace terverifikasi **100% identik byte-per-byte (`43/43`, 0 mismatch)** terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (SHA-256 terverifikasi `2b30dc81e636943bcbd9c988cea9294d6429936e5a85dacf6445085a1e9b2d3f`), sebelum penambahan catatan persetujuan di akhir `FINORA_WALKTHROUGH.md` ini.
+- **Integritas Gradle & Workflow:** `android/gradle/wrapper/gradle-wrapper.jar` terverifikasi memiliki SHA-256 `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17` (cocok dengan `.github/workflows/android-build.yml:59`); Gradle scripts, dependencies, dan `.github/workflows/android-build.yml` tidak diubah.
+- **Integritas Room Schema:** Tetap `version = 3` dengan `MIGRATION_1_2` dan `MIGRATION_2_3` utuh tanpa perubahan.
+- **Kebersihan Artefak:** Tidak ada `build/`, `.gradle/`, `.apk`, `.aab`, `.keystore`, `.jks`, ataupun `local.properties` di dalam `android/`. (Empat berkas arsip tinjauan `FINORA_P0_V3_*.zip` di root kontainer adalah paket review dan tidak termasuk berkas repository yang disinkronkan.)
+- **Status Git:** Kontainer workspace AI Studio tidak memiliki direktori `.git`; **0 commit, 0 push, dan belum ada sinkronisasi ke `Lynna-wh/FINORA`.**
+- **Status Akhir:** **`P0 APPROVED — READY FOR MANUAL GITHUB SYNC — NOT YET SYNCED.`**
