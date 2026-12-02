@@ -1487,8 +1487,63 @@ Perbandingan SHA-256 terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`42/42` berkas
 2. Buka `https://github.com/Lynna-wh/FINORA/actions/workflows/android-build.yml` -> klik **Run workflow** -> pilih branch **`main`** -> centang **`Run emulator instrumentation tests (connectedDebugAndroidTest) in separate job`** (`run_instrumentation=true`) -> klik **Run workflow**.
 3. **Status P1 Gate:** **`BLOCKED`** hingga GitHub Actions menyelesaikan `:app:compileDebugKotlin`, `:app:assembleDebug`, `:app:testDebugUnitTest` (`35` tes), `:app:connectedDebugAndroidTest` (`50` tes), dan upload ketiga artefak dengan sukses nyata.
 
+---
 
+# FINORA — P1 TARGETED INSTRUMENTATION TEST COMPILATION REMEDIATION v1.2
 
+**Tanggal:** 2026-12-02  
+**Repository / Branch Target:** `Lynna-wh/FINORA` · `main` *(commit teruji terakhir: `c3b6cefbdb3ed86a61aa8d94740ac30462e3601a`)*  
+**GitHub Actions:** Run ID **`46879697942`** · Job ID **`143456367674`** *(step `run connectedDebugAndroidTest on API 35 emulator`, task `:app:compileDebugAndroidTestKotlin`; Debug APK sudah berhasil dibangun sebelumnya)*  
+**Status Review & Sync:** **`READY FOR INDEPENDENT REVIEW`** *(uncommitted di workspace lokal; menunggu review independen dan sinkronisasi manual — `0` commit, `0` push, `0` sync).*
 
+## 1. Akar Masalah Kedua Error Kompilasi
 
+1. **`ERROR-01` — `Unresolved reference: assertDoesNotExist` (`FinoraPinLockScreenUiTest.kt`):**
+   - **File & Lokasi:** `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt`, baris `3` (import) dan penggunaan asersi terkait pada baris `82` *(menjadi baris `81` setelah penghapusan baris import)*.
+   - **Verifikasi Dependensi Compose UI Test:** `android/gradle/libs.versions.toml` menetapkan `composeBom = "2024.11.00"` (`androidx.compose.ui:ui-test-junit4` dan `androidx.compose.ui:ui-test-manifest`). Pemeriksaan langsung POM `compose-bom:2024.11.00` dan `ui-test-android-1.7.5-sources.jar` membuktikan versi Compose UI Test teresolusi adalah **`1.7.5`**.
+   - **Akar Masalah:** Di `androidx.compose.ui:ui-test-android:1.7.5` (`commonMain/androidx/compose/ui/test/SemanticsNodeInteraction.kt:94`), `fun assertDoesNotExist()` dideklarasikan sebagai **member method** pada kelas `SemanticsNodeInteraction`, bukan top-level extension function pada paket `androidx.compose.ui.test` (berbeda dari `assertIsDisplayed`, `assertIsEnabled`, dan `assertIsNotEnabled` di `Assertions.kt`). Akibatnya, `import androidx.compose.ui.test.assertDoesNotExist` pada baris `3` gagal dikompilasi sebagai `Unresolved reference: assertDoesNotExist`, padahal API `.assertDoesNotExist()` sudah tersedia secara native pada tipe kembalian `composeRule.onNodeWithTag(...)` tanpa import apa pun.
+   - **Koreksi Minimum Sebelum / Sesudah:**
+     - **Sebelum (`FinoraPinLockScreenUiTest.kt:3`, `82`):** Mengimpor `androidx.compose.ui.test.assertDoesNotExist` dan memanggil `composeRule.onNodeWithTag("pin_recovery_submit_button").assertDoesNotExist()`.
+     - **Sesudah (`FinoraPinLockScreenUiTest.kt` baris `3` dihapus, sekarang baris `81`):** Menghapus `import androidx.compose.ui.test.assertDoesNotExist` dan mempertahankan `composeRule.onNodeWithTag("pin_recovery_submit_button").assertDoesNotExist()`. Versi Compose tidak dinaikkan; intensi pengujian tetap identik memverifikasi tombol submit pemulihan PIN hilang dari hierarki semantik setelah dialog ditutup.
 
+2. **`ERROR-02` — Argumen `Context` Tidak Sesuai pada `loadDescription` (`FinoraWidgetAndNotificationTest.kt`):**
+   - **File & Lokasi:** `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt`, baris `81`.
+   - **Akar Masalah:** `info` bertipe `android.appwidget.AppWidgetProviderInfo`. Sesuai tanda tangan resmi Android SDK (`AppWidgetProviderInfo.loadDescription(Context context)`), metode ini menerima `android.content.Context`, bukan `android.content.pm.PackageManager` (berbeda dari `loadLabel(PackageManager)`). Pemanggilan `info.loadDescription(context.packageManager)` memicu type mismatch Kotlin (`PackageManager!` vs `Context!`).
+   - **Koreksi Minimum Sebelum / Sesudah:**
+     - **Sebelum (`FinoraWidgetAndNotificationTest.kt:81`):** `assertFalse(info.loadDescription(context.packageManager).isNullOrBlank())`
+     - **Sesudah (`FinoraWidgetAndNotificationTest.kt:81`):** `assertFalse(info.loadDescription(context).isNullOrBlank())`
+     - Kelima XML provider widget (`widget_*_info.xml` & `strings.xml`) tetap terverifikasi mendefinisikan `android:description` non-blank, dan kode produksi tidak disentuh.
+
+## 2. Berkas yang Dimodifikasi & Kebijakan Scope
+
+- **Hanya 3 berkas yang diubah:**
+  1. `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt` (hapus baris `3` import `assertDoesNotExist`; line `82` menjadi line `81`).
+  2. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` (baris `81`: `context.packageManager` -> `context`).
+  3. `FINORA_WALKTHROUGH.md` (penambahan seksi v1.2 ini tanpa mengubah atau memangkas catatan P0/P1 sebelumnya).
+- **Tidak disentuh:** Logika bisnis keuangan, entitas/migrasi/skema Room `v3` (`MIGRATION_1_2`, `MIGRATION_2_3`), keamanan/PIN/biometrik, persistensi & retry notifikasi, implementasi produksi widget, seluruh 23 modul FINORA, versi dependensi Gradle/Compose, serta konfigurasi fail-closed `.github/workflows/android-build.yml`.
+
+## 3. Perintah Validasi Aktual & Hasil Nyata
+
+| Pemeriksaan / Perintah | Status Aktual | Hasil Nyata |
+| --- | --- | --- |
+| `grep -rnE "assertDoesNotExist\|loadDescription\|@Ignore" android/app/src/` | **EXECUTED / PASSED** *(static)* | Hanya tersisa `FinoraPinLockScreenUiTest.kt:81` (`SemanticsNodeInteraction.assertDoesNotExist()`), `FinoraWidgetAndNotificationTest.kt:81` (`info.loadDescription(context)`), dan **`0`** `@Ignore`; `0` import `androidx.compose.ui.test.assertDoesNotExist` tersisa. |
+| Verifikasi POM `compose-bom:2024.11.00` & `ui-test-android-1.7.5-sources.jar` + Android SDK docs `AppWidgetProviderInfo.loadDescription` | **EXECUTED / PASSED** *(API signature verification)* | Terkonfirmasi `ui-test:1.7.5` mendefinisikan `SemanticsNodeInteraction.assertDoesNotExist()` sebagai member method (`SemanticsNodeInteraction.kt:94`), dan `AppWidgetProviderInfo.loadDescription(Context)` menerima `Context`. |
+| `grep -c "@Test" android/app/src/test/java/com/finora/finance/*.kt android/app/src/androidTest/java/com/finora/finance/*.kt` | **EXECUTED / PASSED** *(inventory check)* | **JVM unit tests (`35 @Test`):** `FinancialEngineTest` (`5`), `FoundationP0UnitTest` (`24`), `PlanningAndSecurityUnitTest` (`6`). **Instrumentation tests (`50 @Test`):** `FinoraAndroidPerformanceTest` (`1`), `FinoraComposeUiTest` (`19`), `FinoraDatabaseTest` (`22`), `FinoraPinLockScreenUiTest` (`1`), `FinoraWidgetAndNotificationTest` (`7`). Total: `35 + 50 = 85 @Test`, **`0` `@Ignore`**. |
+| `java -version; which gradle kotlinc adb` | **EXECUTED / ENVIRONMENT MISSING** | `java: not found`; `gradle`, `kotlinc`, dan `adb` tidak tersedia di kontainer. |
+| `sh android/gradlew :app:compileDebugAndroidTestKotlin` | **BLOCKED / NOT RUN** | Keluar dengan `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` |
+| `:app:assembleDebug`, `:app:testDebugUnitTest`, `:app:connectedDebugAndroidTest` | **BLOCKED / NOT RUN** | Kontainer tidak memiliki JDK 17, Android SDK 35, Gradle runtime, `adb`, dan emulator. |
+
+## 4. Inventaris Tes Sebelum vs Sesudah
+
+- **Sebelum remediasi v1.2:** `35` JVM `@Test` + `50` Android instrumentation `@Test` (`0` `@Ignore`).
+- **Sesudah remediasi v1.2:** `35` JVM `@Test` + `50` Android instrumentation `@Test` (`0` `@Ignore`). Tidak ada tes yang dihapus, dilewati, atau dilemahkan.
+
+## 5. Keterbatasan Lingkungan, Status Sinkronisasi & Langkah Berikutnya
+
+- **Keterbatasan Lingkungan:** Kontainer AI Studio tidak menyediakan JDK 17, Android SDK 35, runtime Gradle, `adb`, maupun emulator; oleh karena itu kompilasi Kotlin nyata dan eksekusi instrumentation test **tidak diklaim PASS** dan berstatus **`BLOCKED / NOT RUN`** hingga dieksekusi di GitHub Actions.
+- **Status Sinkronisasi Manual:** Perubahan pada 3 berkas masih **uncommitted / pending manual sync** di workspace lokal.
+- **Status P1 Gate:** **`BLOCKED`** hingga sumber terkoreksi disinkronkan secara manual dan satu run nyata GitHub Actions (`FINORA Android Build & Test` via `workflow_dispatch` dengan `run_instrumentation=true`) berhasil mengompilasi dan meluluskan seluruh build APK, **35 JVM unit tests**, **50 Android instrumentation tests**, serta unggahan ketiga artefak laporan.
+- **Langkah Berikutnya:**
+  1. Tinjau diff ketiga berkas secara independen (`FinoraPinLockScreenUiTest.kt`, `FinoraWidgetAndNotificationTest.kt`, `FINORA_WALKTHROUGH.md`).
+  2. Sinkronkan perubahan secara manual ke repository `Lynna-wh/FINORA` branch `main`.
+  3. Jalankan ulang workflow `FINORA Android Build & Test` (`workflow_dispatch`, `run_instrumentation = true`) dan verifikasi laporan eksekusi aktual untuk `35` JVM tests, `50` instrumentation tests, serta ketiga artefak CI.

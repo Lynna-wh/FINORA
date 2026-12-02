@@ -78,7 +78,7 @@ class FinoraWidgetAndNotificationTest {
                     info.updatePeriodMillis > 0
                 )
             }
-            assertFalse(info.loadDescription(context.packageManager).isNullOrBlank())
+            assertFalse(info.loadDescription(context).isNullOrBlank())
         }
     }
 
