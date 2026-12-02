@@ -1403,5 +1403,92 @@ Perbandingan SHA-256 terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`42/42` berkas
 - **Integritas Baseline & Git:** Room schema `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), `MED-01`–`MED-06`, P0 v2 `A–F`, `BUG-P1-01`–`02`, Gradle scripts, dan `.github/workflows/android-build.yml` utuh tanpa perubahan. **0 commit, 0 push, 0 sync** (perubahan dibiarkan uncommitted untuk review & sinkronisasi manual).
 - **Status P1 Gate:** **`BLOCKED`** *(perbaikan kode sumber untuk `ERROR-01` & `ERROR-02` telah diterapkan dan terverifikasi seimbang secara statis, namun kompilasi Kotlin nyata belum dapat dibuktikan sukses hingga dijalankan di GitHub Actions CI atau lingkungan ber-JDK 17 + Android SDK 35).*
 
+---
+
+# FINORA — P1 ANDROID INSTRUMENTATION CI INFRASTRUCTURE REMEDIATION v1
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch Target:** `Lynna-wh/FINORA` · `main` *(Run `46870150998`, commit `1bdd61adc157fe8d803fe81aeb5f087d1fe8b559`, Job `143423278223`)*  
+**Cakupan:** Remediasi terarah infrastruktur workflow CI pada `.github/workflows/android-build.yml` tanpa mengubah kode aplikasi Android, schema Room, dependensi Gradle, maupun inventaris uji (`35` JVM `@Test` + `50` instrumentation `@Test`).
+
+## 1. Bukti Run CI Aktual Sebelum Perbaikan (`46870150998`)
+
+- **Job 1 (`143421895350` — `Build Debug APK & JVM Unit Tests`):** **`SUCCESS`** pada `ubuntu-latest` (mengonfirmasi perbaikan Kotlin `ERROR-01` & `ERROR-02` pada `MainActivity.kt` berhasil dikompilasi, `:app:assembleDebug` menghasilkan APK, dan `:app:testDebugUnitTest` lulus).
+- **Job 2 (`143423278223` — `Android Emulator Instrumentation Tests (Optional)`):** **`FAILURE`** di Step 5 (`Set up Android SDK`), sehingga `Cache Gradle packages` dan `Run connectedDebugAndroidTest on API 35 Emulator` berstatus `skipped`.
+
+## 2. Akar Masalah & Perubahan Workflow (`.github/workflows/android-build.yml`)
+
+1. **`ERROR-01` — Deteksi/Izin KVM & Fallback Software Emulation (`138–161, 189–201`):**
+   - **Akar Masalah:** Langkah lama `Verify KVM availability on runner` (`145–150`) memaksa `exit 1` sebelum emulator dimulai apabila `/dev/kvm` tidak tersedia (serta tidak memastikan izin baca/tulis `/dev/kvm` via `udev`/`chmod` yang disyaratkan `reactivecircus/android-emulator-runner@v2` `accessSync('/dev/kvm', R_OK | W_OK)`), dan tidak menyetel `disable-linux-hw-accel: auto` serta timeout boot emulator yang cukup untuk fallback software.
+   - **Perbaikan:** Mengganti langkah tersebut dengan `Configure KVM or software emulation fallback` (`145–161`): bila `/dev/kvm` ada pada `ubuntu-latest`, menerapkan aturan `udev` (`99-kvm4all.rules`) dan `chmod 0666 /dev/kvm`; bila `/dev/kvm` tidak tersedia, mengeluarkan peringatan CI eksplisit dan membiarkan `reactivecircus/android-emulator-runner@v2` memakai `disable-linux-hw-accel: auto` (otomatis menambah `-accel off` saat KVM absen) dengan `emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim` dan `emulator-boot-timeout: 900` (`timeout-minutes: 40`). Kegagalan boot atau gagal test tetap membuat job gagal secara jujur.
+2. **`ERROR-02` — Paket SDK Usang `'tools'` & Instalasi Redundan (`40–43, 169–178`):**
+   - **Akar Masalah:** Pada Job 2, step `Set up Android SDK` (`android-actions/setup-android@v3`) sebelumnya tidak menyertakan input `packages:`. Inspeksi langsung `action.yml` & `dist/index.js` `setup-android@v3` memastikan default input `packages` adalah `'tools platform-tools'`, sehingga `sdkmanager` dipanggil dengan paket usang `'tools'` (`Warning: Failed to find package 'tools'`, exit code `1`). Sementara Job 1 juga mengulang `"platform-tools"` pada langkah `sdkmanager` setelah `packages: platform-tools`.
+   - **Perbaikan:**
+     - **Job 1 (`40–43`):** Menghapus pengulangan `"platform-tools"` sehingga hanya menginstal `platform-tools` (via `setup-android@v3`), `platforms;android-35`, dan `build-tools;35.0.0`.
+     - **Job 2 (`169–178`):** Menambahkan `with: packages: ""` pada `android-actions/setup-android@v3` (menghindari paket `'tools'` sembari tetap memasang `cmdline-tools`, lisensi, `$ANDROID_HOME`, dan `$PATH`), lalu menjalankan `sdkmanager "build-tools;35.0.0"` sebelum `reactivecircus/android-emulator-runner@v2` memasang `platform-tools`, `platforms;android-35`, `emulator`, dan `system-images;android-35;google_apis;x86_64` sekali saja tanpa redundansi.
+
+## 3. Konfigurasi Runner, Paket SDK, Validasi Statis & Status Gate
+
+- **Runner & Emulator:** `ubuntu-latest` · API 35 (`google_apis`, `x86_64`, `pixel_6`) · `disable-linux-hw-accel: auto` · `emulator-boot-timeout: 900` · `-no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim`.
+- **Paket SDK Terpasang:** Job 1: `platform-tools`, `platforms;android-35`, `build-tools;35.0.0`. Job 2: `cmdline-tools` (`16.0`), `build-tools;35.0.0`, plus `platform-tools`, `platforms;android-35`, `emulator`, `system-images;android-35;google_apis;x86_64` via `android-emulator-runner@v2`.
+- **Validasi Statis:** Pemeriksaan struktural `.github/workflows/android-build.yml` (`210` baris, `20` langkah di `2` job, `0` karakter tab, `0` referensi paket usang `tools`) **LULUS**; inventaris test tetap `35` JVM `@Test` + `50` androidTest `@Test`; `PyYAML`/`ruby` tidak tersedia di kontainer.
+- **Eksekusi Emulator & CI:** Startup emulator lokal **tidak dijalankan** (tidak ada Android SDK/emulator/KVM di kontainer) dan **belum ada run GitHub Actions baru** untuk workflow hasil suntingan (token GitHub API tidak tersedia untuk `workflow_dispatch`; perubahan dibiarkan uncommitted untuk sinkronisasi manual).
+- **Status P1 Gate:** **`BLOCKED`** *(menunggu sinkronisasi manual `.github/workflows/android-build.yml` & `FINORA_WALKTHROUGH.md` ke `Lynna-wh/FINORA` `main` dan eksekusi manual `FINORA Android Build & Test` dengan `run_instrumentation=true` hingga `:app:connectedDebugAndroidTest` dan seluruh artefak lulus nyata).*
+
+---
+
+# FINORA — P1 CI INFRASTRUCTURE REMEDIATION v1.1 — FINAL TARGETED CORRECTIONS
+
+**Tanggal:** 2026-12-02  
+**Berkas Dimodifikasi:** `.github/workflows/android-build.yml` (`40–41`, `156–174`), `FINORA_WALKTHROUGH.md` *(penambahan seksi v1.1 ini; seluruh histori `1–1437` dipertahankan utuh)*.  
+**Kebijakan Scope:** Tidak ada perubahan pada kode Kotlin, dependensi Gradle, skema Room `v3`, atau inventaris tes (`35` JVM `@Test` + `50` androidTest `@Test`). `0` commit, `0` push, `0` sync.
+
+## 1. Perbaikan Terarah yang Diterapkan
+
+1. **Software Emulator Fallback (`ANDROID_I_WANT_MY_TCG=yes`, `.github/workflows/android-build.yml:153–160, 186–198`):**
+   - Menambahkan `echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"` pada cabang `else` step `Configure KVM or software emulation fallback` saat `/dev/kvm` tidak tersedia/tidak dapat diakses baca-tulis, sehingga variabel lingkungan tersedia bagi proses emulator QEMU `-accel off` yang dijalankan oleh `reactivecircus/android-emulator-runner@v2` (`disable-linux-hw-accel: auto`, `emulator-boot-timeout: 900`, `-gpu swiftshader_indirect`).
+   - Akselerasi KVM hardware tetap diutamakan ketika `/dev/kvm` tersedia dan dapat ditulis (`kvm_available=true`, tanpa mengekspor `ANDROID_I_WANT_MY_TCG`). Kegagalan boot emulator maupun kegagalan `connectedDebugAndroidTest` tetap fatal (tidak ada skip atau false PASS). Fallback software **belum** teruji runtime sebelum CI berjalan pada runner non-KVM.
+2. **Penghapusan Penyerapan Kegagalan Lisensi SDK (`.github/workflows/android-build.yml:40–41, 168–174`):**
+   - Mengonfirmasi dari `android-actions/setup-android@v3` (`action.yml` & `dist/index.js`) bahwa `accept-android-sdk-licenses` default adalah `'true'` dan dijalankan secara fatal melalui `exec.exec(sdkManager, ['--licenses'])`.
+   - Menghapus perintah manual `yes | sdkmanager --licenses >/dev/null || true` dari Job 1 (`40–41`) maupun Job 2 (`168–174`), sambil mempertahankan `sdkmanager "platforms;android-35" "build-tools;35.0.0"` (Job 1) dan `sdkmanager "build-tools;35.0.0"` (Job 2) agar seluruh kegagalan lisensi atau instalasi SDK bersifat fatal.
+
+## 2. Validasi YAML, Keterbatasan & Status Gate P1
+
+- **Keterbatasan Alat Validasi YAML di Kontainer:** Tidak tersedia `actionlint`, `yamllint`, `yq`, `ruby`, modul Python `yaml`/`ruamel.yaml`, maupun paket Node `js-yaml`/`yaml` di kontainer ini; oleh karena itu **validasi penuh parser YAML / `actionlint` belum dapat dieksekusi di dalam kontainer**.
+- **Pemeriksaan Aktual yang Dijalankan:** Tinjauan baris-demi-baris atas keutuhan `.github/workflows/android-build.yml` (`208` baris) + pemeriksaan Python bahwa `0` perintah `sdkmanager --licenses` tersisa, `0` perubahan pada Kotlin/test files vs commit `1bdd61adc1`, dan seluruh gate (`workflow_dispatch`, `run_instrumentation`, `assembleDebug`, `testDebugUnitTest`, `connectedDebugAndroidTest`, artifact uploads) utuh dan fail-closed.
+- **Status P1 Gate:** **`BLOCKED`** *(menunggu sinkronisasi manual ke `Lynna-wh/FINORA` `main`, validasi `actionlint`/YAML penuh bila diinginkan, dan eksekusi sukses nyata kedua job pada GitHub Actions dengan `run_instrumentation=true`).*
+
+---
+
+# FINORA — P1 CI INFRASTRUCTURE REMEDIATION v1.1 — FINAL PRE-SYNC AUDIT & VALIDATION
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch Target:** `Lynna-wh/FINORA` · `main` *(commit remote saat ini `1bdd61adc157fe8d803fe81aeb5f087d1fe8b559`)*  
+**Keputusan Audit Pra-Sync:** **`APPROVED FOR MANUAL SYNC`** *(tidak ditemukan cacat teknis/struktural pada workflow; P1 tetap **`BLOCKED`** sampai GitHub Actions benar-benar lulus nyata).*
+
+## 1. Berkas & Baris yang Diperiksa
+
+- `.github/workflows/android-build.yml` (`1–208` lengkap: Job 1 `20–130`, Job 2 `132–207`).
+- `FINORA_WALKTHROUGH.md` (`1–1465`).
+- Pemeriksaan paritas SHA-256 seluruh `43` berkas terhadap `Lynna-wh/FINORA@1bdd61adc1` (hanya `.github/workflows/android-build.yml` dan `FINORA_WALKTHROUGH.md` yang berbeda secara lokal; seluruh Kotlin/XML/Gradle identik 100% terhadap `1bdd61adc1`).
+- Pemeriksaan regresi terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip`, `FinoraDatabase.kt` (`version = 3`, `MIGRATION_1_2`, `MIGRATION_2_3`), `MainActivity.kt` (`BUG-P1-01`, `ERROR-01`, `ERROR-02`), `FoundationP0UnitTest.kt` (`24 @Test`), `FinoraComposeUiTest.kt` (`19 @Test`), dan seluruh suite uji (`35` JVM `@Test`, `50` androidTest `@Test`, `@Ignore = 0`).
+
+## 2. Temuan Audit Lengkap
+
+- **Workflow Logic & Gates (`.github/workflows/android-build.yml:1–208`):** `name: FINORA Android Build & Test`, `workflow_dispatch`, input `run_instrumentation` (`default: false`, `type: boolean`), dependensi `needs: build-and-unit-test`, kondisi `if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_instrumentation == true }}`, build Debug APK + verifikasi `aapt2` (`com.finora.finance`, `versionCode=2`, `versionName=1.1.0`) + SHA-256, eksekusi `:app:testDebugUnitTest` & `:app:connectedDebugAndroidTest` (API 35), serta upload artefak (`FINORA-v1.1-debug-apk`, `finora-jvm-unit-test-reports`, `finora-androidtest-reports`) terkonfirmasi utuh tanpa mekanisme skip atau false PASS.
+- **SDK Installation:** Job 1 (`35–41`) memasang `platform-tools`, `platforms;android-35`, dan `build-tools;35.0.0` tanpa duplikasi atau `tools`. Job 2 (`168–174`, `186–198`) memasang `packages: ""` pada `android-actions/setup-android@v3` (menghindari paket usang `'tools'` sembari mempertahankan `accept-android-sdk-licenses: 'true'` default yang fatal dan menyiapkan `cmdline-tools`/`$ANDROID_HOME`/`$PATH`), menginstal `build-tools;35.0.0` secara fatal (`sdkmanager "build-tools;35.0.0"`), dan menyerahkan instalasi `platform-tools`, `platforms;android-35`, `emulator`, dan `system-images;android-35;google_apis;x86_64` sekali saja kepada `reactivecircus/android-emulator-runner@v2`. `0` perintah `sdkmanager --licenses ... || true` tersisa.
+- **KVM & Software Emulator Fallback (`143–160, 186–198`):** Jika `/dev/kvm` ada, aturan udev `99-kvm4all.rules` dan `chmod 0666 /dev/kvm` diterapkan serta hanya menetapkan `kvm_available=true` bila `[ -r /dev/kvm ] && [ -w /dev/kvm ]`. Jika `/dev/kvm` tidak tersedia/tidak dapat diakses, `ANDROID_I_WANT_MY_TCG=yes` diekspor ke `$GITHUB_ENV` (diwarisi proses emulator anak `reactivecircus/android-emulator-runner@v2`), `disable-linux-hw-accel: auto` menambahkan `-accel off`, flag `-no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim` aktif, `emulator-boot-timeout: 900` (`timeout-minutes: 40`) terjaga, dan kegagalan boot atau tes tetap fatal. *(Keterbatasan: fallback software belum diuji runtime sebelum eksekusi CI nyata pada runner non-KVM.)*
+- **Validasi Parser YAML / Validator:** `actionlint`, `yamllint`, `yq`, `ruby`, Perl `YAML*`, Python `PyYAML`/`ruamel.yaml`, dan Node `js-yaml`/`yaml` **tidak tersedia** di kontainer; oleh karena itu validasi penuh parser YAML / `actionlint` **belum dijalankan** dan dilaporkan secara eksplisit (validasi struktural & paritas baris-demi-baris tidak menemukan error).
+- **Perubahan pada Audit Ini:** Tidak ada perubahan kosmetik pada `.github/workflows/android-build.yml` maupun kode Kotlin/Gradle; hanya penambahan seksi audit ini pada `FINORA_WALKTHROUGH.md` (uncommitted; `0` commit, `0` push, `0` sync).
+
+## 3. Instruksi Sinkronisasi Manual & Ulang CI
+
+1. Sinkronkan secara manual perubahan uncommitted (`.github/workflows/android-build.yml` dan `FINORA_WALKTHROUGH.md`) ke repository `Lynna-wh/FINORA` branch `main`.
+2. Buka `https://github.com/Lynna-wh/FINORA/actions/workflows/android-build.yml` -> klik **Run workflow** -> pilih branch **`main`** -> centang **`Run emulator instrumentation tests (connectedDebugAndroidTest) in separate job`** (`run_instrumentation=true`) -> klik **Run workflow**.
+3. **Status P1 Gate:** **`BLOCKED`** hingga GitHub Actions menyelesaikan `:app:compileDebugKotlin`, `:app:assembleDebug`, `:app:testDebugUnitTest` (`35` tes), `:app:connectedDebugAndroidTest` (`50` tes), dan upload ketiga artefak dengan sukses nyata.
+
+
+
+
 
 
