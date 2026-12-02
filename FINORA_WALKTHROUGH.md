@@ -1363,4 +1363,45 @@ Perbandingan SHA-256 terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`42/42` berkas
 - **Paket Bukti Tinjauan P1:** `FINORA_P1_INDEPENDENT_REVIEW.zip` (disertai `INDEPENDENT_REVIEW_INDEX.md` dan `FILE_INTEGRITY_MANIFEST.txt` SHA-256 untuk seluruh berkas paket; ukuran akhir byte & SHA-256 arsip dihitung serta dilaporkan pada finalisasi arsip).
 - **Status Akhir Audit Sumber P1:** **`SOURCE REVIEW READY`** *(remediasi sumber `BUG-P1-01` & `BUG-P1-02` terverifikasi benar secara statis; eksekusi build/unit/instrumentation test aktual tetap **`BLOCKED / NOT RUN`** hingga dijalankan di CI GitHub Actions atau lingkungan lokal ber-JDK 17 + Android SDK 35 — bukan **`P1 PASS`**).*
 
+---
+
+# FINORA — P1 CI COMPILATION FAILURE REMEDIATION v1
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch Target:** `Lynna-wh/FINORA` · `main` *(konteks error kompilasi dari GitHub Actions Job `143414700406`)*  
+**Cakupan:** Remediasi terarah dua error kompilasi Kotlin pada `MainActivity.kt` (`ERROR-01` & `ERROR-02`) serta penambahan uji regresi terfokus.
+
+## 1. Akar Masalah & Perbaikan Terarah (`MainActivity.kt`)
+
+1. **`ERROR-01` — Receiver Tidak Kompatibel pada `toPendingNotificationAction()` (`MainActivity.kt:152–168, 666–672`):**
+   - **Akar Masalah:** Di `retryPendingNotificationAction()`, ekspresi `(clearedRes.getOrNull() ?: active.copy(lastError = null))` menggabungkan `StoredNotificationAction?` (`clearedRes.getOrNull()` dari `actionStore.clearErrorForRetry(active.token)`) dengan `PendingNotificationAction` (`active.copy(lastError = null)`). Kotlin menginferensi tipe ekspresi Elvis tersebut sebagai `Any`, sehingga memanggil ekstensi `private fun StoredNotificationAction.toPendingNotificationAction()` di atas receiver bertipe `Any` gagal kompilasi.
+   - **Sebelum / Sesudah:** Sebelumnya `.toPendingNotificationAction()` dipanggil pada gabungan Elvis `Any`; kini `toPendingNotificationAction()` bervisibilitas `internal` dan diekstrak helper murni `resolveRetriedPendingNotificationAction(active: PendingNotificationAction, clearedStored: StoredNotificationAction?): PendingNotificationAction` (`164–168`) yang memanggil `clearedStored?.toPendingNotificationAction()` hanya pada `StoredNotificationAction` terkonfirmasi dan jatuh kembali ke `active.copy(lastError = null)` bila `clearedStored == null`. Identitas token, target konteks (`navTarget`, `targetKind`, `targetId`, `notificationId`), `attemptCount`, dan pelestarian `Result.failure` tetap utuh.
+2. **`ERROR-02` — Ketidakcocokan `Result<AppSettingsEntity>` vs `Result<Unit>` (`MainActivity.kt:170–177, 1126–1149`):**
+   - **Akar Masalah:** Pada `enablePin(newPin: String, onResult: (Result<Unit>) -> Unit = {})`, ekspresi terakhir blok `runCatching { ... }` adalah `repo.updateSettings { it.copy(pinEnabled = true) }` yang mengembalikan `AppSettingsEntity` (`FinoraRepository.kt:48`), sehingga `res` bertipe `Result<AppSettingsEntity>`. Pemanggilan `onResult(res)` gagal kompilasi karena `onResult` mengharapkan `Result<Unit>`.
+   - **Sebelum / Sesudah:** Diekstrak helper murni `executeEnablePin(...)` (`170–177`) yang mengembalikan `Result<AppSettingsEntity>`; di `enablePin()` (`1126–1149`), state UI `_settingsState` (beserta `lastEffectivePinEnabled = true`) diperbarui hanya jika `updatedSettings` non-null menggunakan objek `AppSettingsEntity` hasil persistensi, lalu callback menerima `val callbackResult: Result<Unit> = settingsRes.map { Unit }` pada `Dispatchers.Main`. Error validasi PIN maupun kegagalan persistensi Room tetap diteruskan utuh sebagai `Result.failure<Unit>`.
+
+## 2. Berkas Dimodifikasi & Cakupan Uji Regresi Baru
+
+1. `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`152–177`, `668–671`, `1126–1149`).
+2. `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` (`1242–1350`):
+   - `verifyNotificationRetryConversionPreservesIdentityContextAndClearsError()` — menguji konversi `StoredNotificationAction` -> `PendingNotificationAction` via `clearErrorForRetry()` maupun fallback `clearedStored == null`.
+   - `verifyExecuteEnablePinMapsPersistedSettingsAndPropagatesFailuresToUnitResult()` — menguji sukses persistensi `AppSettingsEntity` ke `Result.success(Unit)`, penolakan PIN invalid sebelum persistensi, serta propagasi error DB/disk ke `Result.failure<Unit>`.
+3. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` (`36`, `1559–1668`):
+   - `testViewModelEnablePinAndRetryPendingNotificationActionContracts()` — menguji kontrak `FinoraViewModel.enablePin()` (gagal + sukses + Room `pinEnabled=true` + Keystore) dan `retryPendingNotificationAction()` pasca-kegagalan eksekusi notifikasi hingga drain sukses tuntas.
+4. `FINORA_WALKTHROUGH.md` *(penambahan seksi ini pada akhir berkas; baris `1–1365` dipertahankan utuh)*.
+
+## 3. Eksekusi Validasi Aktual, Status APK, Keterbatasan & Gate P1
+
+| Perintah / Pemeriksaan | Status Aktual | Output / Alasan |
+| :--- | :--- | :--- |
+| `(cd android && sh ./gradlew :app:compileDebugKotlin --no-daemon)` | **EXECUTED / FAILED (BLOCKED BY ENV)** | `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` |
+| `:app:assembleDebug` | **BLOCKED / NOT RUN** | Tidak ada JDK 17 / Android SDK 35 / Gradle runtime di kontainer (`app-debug.apk` tidak dihasilkan). |
+| `:app:testDebugUnitTest` (`35 @Test`) | **BLOCKED / NOT RUN** | Tidak ada JDK 17 / Gradle runtime (`0` tereksekusi). |
+| `:app:connectedDebugAndroidTest` (`50 @Test`) | **BLOCKED / NOT RUN** | Tidak ada Android SDK / `adb` / emulator (`0` tereksekusi). |
+| Pemindaian statis Kotlin delimiter & bebas `android.*` JVM (`FoundationP0UnitTest`, `MainActivity`, `FinoraComposeUiTest`) | **EXECUTED / PASSED** *(non-compiler check)* | Ketiga berkas termodifikasi seimbang secara delimiter; `0` panggilan `android.*` di `src/test/`. |
+
+- **Integritas Baseline & Git:** Room schema `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), `MED-01`–`MED-06`, P0 v2 `A–F`, `BUG-P1-01`–`02`, Gradle scripts, dan `.github/workflows/android-build.yml` utuh tanpa perubahan. **0 commit, 0 push, 0 sync** (perubahan dibiarkan uncommitted untuk review & sinkronisasi manual).
+- **Status P1 Gate:** **`BLOCKED`** *(perbaikan kode sumber untuk `ERROR-01` & `ERROR-02` telah diterapkan dan terverifikasi seimbang secara statis, namun kompilasi Kotlin nyata belum dapat dibuktikan sukses hingga dijalankan di GitHub Actions CI atau lingkungan ber-JDK 17 + Android SDK 35).*
+
+
 

@@ -149,7 +149,7 @@ data class PendingNotificationAction(
     val lastError: String? = null
 )
 
-private fun StoredNotificationAction.toPendingNotificationAction(): PendingNotificationAction =
+internal fun StoredNotificationAction.toPendingNotificationAction(): PendingNotificationAction =
     PendingNotificationAction(
         token = token,
         action = action,
@@ -160,6 +160,21 @@ private fun StoredNotificationAction.toPendingNotificationAction(): PendingNotif
         attemptCount = attemptCount,
         lastError = lastError
     )
+
+internal fun resolveRetriedPendingNotificationAction(
+    active: PendingNotificationAction,
+    clearedStored: StoredNotificationAction?
+): PendingNotificationAction =
+    clearedStored?.toPendingNotificationAction() ?: active.copy(lastError = null)
+
+internal suspend fun executeEnablePin(
+    newPin: String,
+    setPin: (String) -> Unit,
+    persistPinEnabled: suspend () -> AppSettingsEntity
+): Result<AppSettingsEntity> = runCatching {
+    setPin(newPin)
+    persistPinEnabled()
+}
 
 data class NotificationActionContext(
     val action: String,
@@ -650,8 +665,10 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
                 val active = _pendingNotificationAction.value ?: current
                 val clearedRes = actionStore.clearErrorForRetry(active.token)
                 if (clearedRes.isSuccess) {
-                    _pendingNotificationAction.value = (clearedRes.getOrNull() ?: active.copy(lastError = null))
-                        .toPendingNotificationAction()
+                    _pendingNotificationAction.value = resolveRetriedPendingNotificationAction(
+                        active = active,
+                        clearedStored = clearedRes.getOrNull()
+                    )
                 } else {
                     _pendingNotificationAction.value = active.copy(
                         lastError = clearedRes.exceptionOrNull()?.message
@@ -1108,22 +1125,25 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun enablePin(newPin: String, onResult: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                pinManager.setPin(newPin)
+            val settingsRes = executeEnablePin(
+                newPin = newPin,
+                setPin = { pin -> pinManager.setPin(pin) },
+                persistPinEnabled = { repo.updateSettings { it.copy(pinEnabled = true) } }
+            )
+            val updatedSettings = settingsRes.getOrNull()
+            if (updatedSettings != null) {
                 lastEffectivePinEnabled = true
-                repo.updateSettings { it.copy(pinEnabled = true) }
-            }
-            if (res.isSuccess) {
                 _settingsState.update {
                     it.copy(
                         phase = StartupSecurityPhase.PIN_CONFIGURED,
                         hasPinConfigured = true,
-                        settings = it.settings.copy(pinEnabled = true)
+                        settings = updatedSettings
                     )
                 }
             }
+            val callbackResult: Result<Unit> = settingsRes.map { Unit }
             withContext(Dispatchers.Main) {
-                onResult(res)
+                onResult(callbackResult)
             }
         }
     }

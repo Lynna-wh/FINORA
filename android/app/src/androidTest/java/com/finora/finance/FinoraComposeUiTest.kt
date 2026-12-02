@@ -33,6 +33,7 @@ import com.finora.finance.notification.NotificationActionIdempotency
 import com.finora.finance.notification.NotificationActionReceiver
 import com.finora.finance.notification.NotificationSnapshotStorage
 import com.finora.finance.notification.SharedPreferencesNotificationStorage
+import com.finora.finance.notification.StoredNotificationAction
 import com.finora.finance.notification.StoredNotificationStatus
 import com.finora.finance.security.BiometricAuthHelper
 import com.finora.finance.security.BiometricAuthenticator
@@ -1550,6 +1551,115 @@ class FinoraComposeUiTest {
         } finally {
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             runBlocking(Dispatchers.IO) {
+                app.notificationActionStore.clearAll()
+                app.database.clearAllTables()
+                app.repository.ensureInitialSeed()
+            }
+        }
+    }
+
+    @Test
+    fun testViewModelEnablePinAndRetryPendingNotificationActionContracts() {
+        val app = composeRule.activity.application as FinoraApp
+        val realPinManager = PinSecurityManager(app)
+        val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+
+        try {
+            // 1. enablePin invalid PIN -> Result<Unit> failure, settings stay pinEnabled=false
+            val invalidDeferred = CompletableDeferred<Result<Unit>>()
+            vm.enablePin("12") { invalidDeferred.complete(it) }
+            val invalidOutcome = runBlocking(Dispatchers.IO) { invalidDeferred.await() }
+            assertTrue(invalidOutcome.isFailure)
+            assertFalse(runBlocking(Dispatchers.IO) { app.database.dao().getSettings()?.pinEnabled ?: true })
+
+            // 2. enablePin valid PIN -> Result.success(Unit), Room settings pinEnabled=true, phase=PIN_CONFIGURED
+            val validDeferred = CompletableDeferred<Result<Unit>>()
+            vm.enablePin("4826") { validDeferred.complete(it) }
+            val validOutcome = runBlocking(Dispatchers.IO) { validDeferred.await() }
+            assertTrue(validOutcome.isSuccess)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                vm.settingsState.value.phase == StartupSecurityPhase.PIN_CONFIGURED &&
+                    vm.settingsState.value.hasPinConfigured &&
+                    vm.settingsState.value.settings.pinEnabled
+            }
+            assertTrue(runBlocking(Dispatchers.IO) { app.database.dao().getSettings()?.pinEnabled == true })
+            assertTrue(runBlocking(Dispatchers.IO) { realPinManager.hasPinConfigured() && realPinManager.verifyPin("4826") })
+
+            // 3. retryPendingNotificationAction after transient execution failure converts StoredNotificationAction ->
+            //    PendingNotificationAction cleanly, clears lastError, preserves target context, and completes drain
+            val now = 1_732_800_000_000L
+            val retryToken = NotificationActionIdempotency.buildCanonicalToken(
+                action = NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID,
+                targetKind = "SUBSCRIPTION",
+                targetId = "sub-retry-live-1",
+                notificationId = 9505
+            )
+            val retryStore = ViewModelStore()
+            try {
+                val retryVm = ViewModelProvider(
+                    retryStore,
+                    ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+                )[FinoraViewModel::class.java]
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    retryVm.settingsState.value.phase == StartupSecurityPhase.PIN_CONFIGURED && retryVm.isLocked.value
+                }
+                retryVm.submitPin("4826")
+                composeRule.waitUntil(timeoutMillis = 5_000L) { !retryVm.isLocked.value }
+
+                retryVm.enqueueLaunchIntent(
+                    Intent(app, MainActivity::class.java).apply {
+                        action = "com.finora.finance.TEST_RETRY_LIVE"
+                        putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, "subscriptions")
+                        putExtra(
+                            NotificationActionReceiver.EXTRA_DEFERRED_ACTION,
+                            NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID
+                        )
+                        putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 9505)
+                        putExtra(NotificationActionReceiver.EXTRA_TARGET_KIND, "SUBSCRIPTION")
+                        putExtra(NotificationActionReceiver.EXTRA_TARGET_ID, "sub-retry-live-1")
+                        putExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN, retryToken)
+                    }
+                )
+
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    val p = retryVm.pendingNotificationAction.value
+                    p != null && p.token == retryToken && p.attemptCount == 1 && !p.lastError.isNullOrBlank()
+                }
+
+                lateinit var accId: String
+                runBlocking(Dispatchers.IO) {
+                    val acc = app.repository.createAccount("Dompet Retry", AccountType.BANK, 500_000L)
+                    accId = acc.id
+                    app.repository.createSubscriptionBill(
+                        SubscriptionBillEntity(
+                            id = "sub-retry-live-1",
+                            name = "Tagihan Retry",
+                            kind = SubscriptionKind.SUBSCRIPTION,
+                            amount = 120_000L,
+                            cycle = SubscriptionCycle.MONTHLY,
+                            accountId = acc.id,
+                            nextDueMillis = now,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                }
+
+                retryVm.retryPendingNotificationAction()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    app.notificationActionStore.isCompleted(retryToken) &&
+                        retryVm.pendingNotificationAction.value == null
+                }
+
+                assertEquals(380_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
+                assertNotNull(runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-retry-live-1")!!.lastPaidCycleKey })
+                assertEquals("subscriptions", retryVm.pendingNavTarget.value)
+            } finally {
+                retryStore.clear()
+            }
+        } finally {
+            runBlocking(Dispatchers.IO) {
+                realPinManager.clearPin()
                 app.notificationActionStore.clearAll()
                 app.database.clearAllTables()
                 app.repository.ensureInitialSeed()

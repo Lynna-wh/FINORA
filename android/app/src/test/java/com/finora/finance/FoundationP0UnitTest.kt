@@ -1238,4 +1238,115 @@ class FoundationP0UnitTest {
         assertTrue(restartedStore.isCompleted(validPendingToken))
         assertNull(restartedStore.getAction(secondPendingToken))
     }
+
+    @Test
+    fun verifyNotificationRetryConversionPreservesIdentityContextAndClearsError() {
+        val storage = FakeNotificationSnapshotStorage()
+        val store = NotificationActionStore(storage)
+        val token = NotificationActionIdempotency.buildCanonicalToken(
+            action = NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID,
+            targetKind = "SUBSCRIPTION",
+            targetId = "sub-retry-1",
+            notificationId = 7101
+        )
+        val initial = StoredNotificationAction(
+            token = token,
+            action = NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID,
+            navTarget = "subscriptions",
+            targetKind = "SUBSCRIPTION",
+            targetId = "sub-retry-1",
+            notificationId = 7101,
+            status = StoredNotificationStatus.PENDING,
+            attemptCount = 0,
+            lastError = null,
+            createdAtMillis = 1000L,
+            updatedAtMillis = 1000L
+        )
+        assertTrue(store.enqueuePendingIfAbsent(initial).isSuccess)
+        val failedStored = store.recordFailure(token, "Saldo tidak cukup", nowMillis = 2000L).getOrThrow()!!
+        val activePending = failedStored.toPendingNotificationAction()
+        assertEquals(1, activePending.attemptCount)
+        assertEquals("Saldo tidak cukup", activePending.lastError)
+
+        // Branch 1: clearErrorForRetry returns updated StoredNotificationAction -> converts to PendingNotificationAction
+        val clearedStored = store.clearErrorForRetry(token, nowMillis = 3000L).getOrThrow()!!
+        val fromStored = resolveRetriedPendingNotificationAction(active = activePending, clearedStored = clearedStored)
+        assertEquals(token, fromStored.token)
+        assertEquals(NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID, fromStored.action)
+        assertEquals("subscriptions", fromStored.navTarget)
+        assertEquals("SUBSCRIPTION", fromStored.targetKind)
+        assertEquals("sub-retry-1", fromStored.targetId)
+        assertEquals(7101, fromStored.notificationId)
+        assertEquals(1, fromStored.attemptCount)
+        assertNull(fromStored.lastError)
+
+        // Branch 2: clearErrorForRetry returns null -> falls back to active.copy(lastError = null) preserving identity & context
+        val fallback = resolveRetriedPendingNotificationAction(active = activePending, clearedStored = null)
+        assertEquals(activePending.copy(lastError = null), fallback)
+        assertNull(fallback.lastError)
+    }
+
+    @Test
+    fun verifyExecuteEnablePinMapsPersistedSettingsAndPropagatesFailuresToUnitResult() = runBlocking {
+        var storedPin: String? = null
+        var persistCalled = 0
+
+        // 1. Success path returns persisted AppSettingsEntity and maps cleanly to Result.success(Unit)
+        val okSettingsRes = executeEnablePin(
+            newPin = "4826",
+            setPin = { pin ->
+                require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
+                storedPin = pin
+            },
+            persistPinEnabled = {
+                persistCalled += 1
+                DefaultSeedData.defaultSettings().copy(pinEnabled = true, themeMode = ThemeMode.LIGHT)
+            }
+        )
+        val okUnitRes: Result<Unit> = okSettingsRes.map { Unit }
+        assertTrue(okSettingsRes.isSuccess)
+        assertTrue(okUnitRes.isSuccess)
+        assertEquals(Unit, okUnitRes.getOrThrow())
+        assertEquals("4826", storedPin)
+        assertEquals(1, persistCalled)
+        assertTrue(okSettingsRes.getOrThrow().pinEnabled)
+        assertEquals(ThemeMode.LIGHT, okSettingsRes.getOrThrow().themeMode)
+
+        // 2. PIN validation failure aborts before settings persistence and preserves error in Result<Unit>
+        storedPin = null
+        persistCalled = 0
+        val badPinSettingsRes = executeEnablePin(
+            newPin = "12",
+            setPin = { pin ->
+                require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
+                storedPin = pin
+            },
+            persistPinEnabled = {
+                persistCalled += 1
+                DefaultSeedData.defaultSettings().copy(pinEnabled = true)
+            }
+        )
+        val badPinUnitRes: Result<Unit> = badPinSettingsRes.map { Unit }
+        assertTrue(badPinSettingsRes.isFailure)
+        assertTrue(badPinUnitRes.isFailure)
+        assertEquals("PIN harus 4-8 digit.", badPinUnitRes.exceptionOrNull()?.message)
+        assertNull(storedPin)
+        assertEquals(0, persistCalled)
+
+        // 3. Settings persistence failure is NOT swallowed when mapped to Result<Unit>
+        val dbFailSettingsRes = executeEnablePin(
+            newPin = "4826",
+            setPin = { pin -> storedPin = pin },
+            persistPinEnabled = {
+                persistCalled += 1
+                error("DISK_WRITE_FAILED")
+            }
+        )
+        val dbFailUnitRes: Result<Unit> = dbFailSettingsRes.map { Unit }
+        assertTrue(dbFailSettingsRes.isFailure)
+        assertTrue(dbFailUnitRes.isFailure)
+        assertEquals("DISK_WRITE_FAILED", dbFailUnitRes.exceptionOrNull()?.message)
+        assertEquals(1, persistCalled)
+    }
 }
+
