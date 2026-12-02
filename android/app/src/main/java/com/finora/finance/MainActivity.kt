@@ -263,7 +263,7 @@ internal fun computeEffectiveScreenshotPrivacy(
 }
 
 internal fun resolveLightSystemBarDarkScrim(): Int =
-    android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B)
+    (0x80 shl 24) or (0x1B shl 16) or (0x1B shl 8) or 0x1B
 
 internal fun buildNotificationIntentToken(
     action: String?,

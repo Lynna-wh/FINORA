@@ -66,7 +66,18 @@ class FinoraWidgetAndNotificationTest {
         )
         assertTrue("Missing widget receivers: ${expected - receiverClasses}", receiverClasses.containsAll(expected))
         providers.filter { it.provider.className in expected }.forEach { info ->
-            assertTrue(info.updatePeriodMillis > 0)
+            if (info.provider.className == "com.finora.finance.widget.QuickActionsWidgetReceiver") {
+                assertEquals(
+                    "QuickActionsWidgetReceiver should use manual updates (updatePeriodMillis=0)",
+                    0,
+                    info.updatePeriodMillis
+                )
+            } else {
+                assertTrue(
+                    "Snapshot widget ${info.provider.className} must configure periodic updates",
+                    info.updatePeriodMillis > 0
+                )
+            }
             assertFalse(info.loadDescription(context.packageManager).isNullOrBlank())
         }
     }

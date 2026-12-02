@@ -1262,3 +1262,105 @@ Laporan sebelumnya menyebut `"18 files"` karena salah hitung jumlah `12 M + 7 ??
 - **Kebersihan Artefak:** Tidak ada `build/`, `.gradle/`, `.apk`, `.aab`, `.keystore`, `.jks`, ataupun `local.properties` di dalam `android/`. (Empat berkas arsip tinjauan `FINORA_P0_V3_*.zip` di root kontainer adalah paket review dan tidak termasuk berkas repository yang disinkronkan.)
 - **Status Git:** Kontainer workspace AI Studio tidak memiliki direktori `.git`; **0 commit, 0 push, dan belum ada sinkronisasi ke `Lynna-wh/FINORA`.**
 - **Status Akhir:** **`P0 APPROVED — READY FOR MANUAL GITHUB SYNC — NOT YET SYNCED.`**
+
+---
+
+# FINORA — P1 COMPLETE ANDROID BUILD, TEST EXECUTION & FAILURE REMEDIATION v1.1
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch:** `Lynna-wh/FINORA` · `main`  
+**Package ID:** `com.finora.finance` · `versionCode = 2` · `versionName = "1.1.0"`  
+**Baseline P0 Disetujui:** P0 v3 + `MED-01` s.d. `MED-06` + P0 v2 `A–F` (`FINORA_P0_V3_FINAL_REVIEW_V2.zip`, SHA-256 `2b30dc81e636943bcbd9c988cea9294d6429936e5a85dacf6445085a1e9b2d3f`; konfirmasi sinkronisasi manual GitHub oleh user 2 Des 2026 10:56 AM)
+
+## 1. Verifikasi Baseline P0 & Probe Toolchain Kontainer
+
+- **Verifikasi Baseline P0:** Sebelum modifikasi P1, seluruh `42/42` berkas workspace non-walkthrough terverifikasi **100% identik byte-per-byte** terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip`, skema Room tetap `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), `android/gradle/wrapper/gradle-wrapper.jar` cocok SHA-256 `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17`, dan histori `FINORA_WALKTHROUGH.md` (`baris 1–1264`) dipertahankan utuh.
+- **Probe Lingkungan & Toolchain Kontainer:**
+  - `git` (`/usr/bin/git` tersedia, namun `.git` tidak ada -> `git rev-parse --is-inside-work-tree` keluar `128: fatal: not a git repository`). Commit hash remote tidak dapat diverifikasi dari kontainer.
+  - `gh` CLI: tidak terpasang.
+  - `java` / `javac` / `gradle` / `kotlinc` / `sdkmanager` / `adb` / `emulator` / `aapt2`: seluruhnya **tidak tersedia**; `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, dan `GRADLE_HOME` tidak disetel.
+  - `android/gradlew` memiliki mode berkas `0644` (`-rw-r--r--`); `.github/workflows/android-build.yml` sudah menjalankan `chmod +x ./gradlew` di CI.
+
+## 2. Kegagalan & Bug Terdeteksi Selama Audit P1 serta Remediations
+
+1. **Lingkungan Eksekusi Gradle (`EXECUTED AND FAILED`):**
+   - Perintah: `cd android && sh ./gradlew --version`
+   - Keluaran aktual: `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.`
+   - Status: **`BLOCKED BY ENVIRONMENT`** (bukan bug kode proyek; tidak ada JDK 17 maupun Android SDK 35 di kontainer).
+2. **`BUG-P1-01` — Kegagalan JVM Unit Test pada `resolveLightSystemBarDarkScrim()` (Diperbaiki):**
+   - Akar masalah: `FoundationP0UnitTest.verifyLightSystemBarDarkScrimHasNonZeroContrastAndNotificationTokenIsDeterministic()` (`FoundationP0UnitTest.kt:279`) memanggil `resolveLightSystemBarDarkScrim()` (`MainActivity.kt:265–266`) yang sebelumnya memanggil `android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B)`. Karena `app/build.gradle.kts` tidak mengaktifkan `unitTests.isReturnDefaultValues` dan `src/test/` berjalan di JVM murni tanpa Robolectric, panggilan `android.graphics.Color.argb` akan melempar `RuntimeException: Method argb in android.graphics.Color not mocked.` saat `:app:testDebugUnitTest` dijalankan.
+   - Perbaikan (`android/app/src/main/java/com/finora/finance/MainActivity.kt:265–266`): Mengganti implementasi dengan bit-packing Kotlin murni `(0x80 shl 24) or (0x1B shl 16) or (0x1B shl 8) or 0x1B` yang menghasilkan nilai `@ColorInt` 32-bit identik (`0x801B1B1B.toInt()`, `-2145707237`) di JVM maupun perangkat Android tanpa bergantung pada stub `android.graphics.Color`.
+3. **`BUG-P1-02` — Asersi Test Widget `QuickActionsWidgetReceiver` Tidak Selaras dengan XML Provider (Diperbaiki):**
+   - Akar masalah: `FinoraWidgetAndNotificationTest.testAllFiveGlanceWidgetProvidersRegisteredInManifest()` (`FinoraWidgetAndNotificationTest.kt:68–71`) mensyaratkan `assertTrue(info.updatePeriodMillis > 0)` untuk kelima provider widget, padahal `android/app/src/main/res/xml/widget_quick_actions_info.xml:9` secara sengaja menetapkan `android:updatePeriodMillis="0"` untuk `QuickActionsWidgetReceiver` (widget pintasan statis tanpa polling Room berkala). Hal ini akan menggagalkan `:app:connectedDebugAndroidTest`.
+   - Perbaikan (`android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt:68–80`): Memverifikasi `updatePeriodMillis == 0` khusus untuk `QuickActionsWidgetReceiver` dan `updatePeriodMillis > 0` untuk keempat widget snapshot data lainnya (`BalanceOverviewWidgetReceiver`, `MonthlyBudgetWidgetReceiver`, `UpcomingBillsWidgetReceiver`, `FinancialSnapshotWidgetReceiver`) dengan pesan kegagalan eksplisit.
+
+## 3. Matriks Status Eksekusi Build, Test & Artefak P1
+
+### A. `EXECUTED AND PASSED` (Verifikasi Statis & Integritas Non-Compiler)
+- **Integritas Gradle Wrapper JAR:** SHA-256 `android/gradle/wrapper/gradle-wrapper.jar` terverifikasi `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17` (cocok dengan `.github/workflows/android-build.yml:59`).
+- **Validasi XML & Manifest/Widget References:** `8/8` berkas XML (`AndroidManifest.xml`, `strings.xml`, `themes.xml`, `5` widget XML) ter-parse bersih tanpa error dan seluruh referensi `@string/*` serta `@xml/*` ter-resolve.
+- **Keseimbangan Delimiter & Sintaks Statis Kotlin:** `26/26` berkas `.kt` (`18` `main`, `3` `test`, `5` `androidTest`, termasuk string interpolation `${...}`) lulus dengan `0` error pasca-edit P1.
+- **Audit Import & Visibilitas Statis:** `0` import `com.finora.finance.*` yang hilang atau pelanggaran akses `private` antar-berkas di `main`, `test`, dan `androidTest`.
+- **Kebersihan Artefak & Secrets:** `0` folder `build/` atau `.gradle/`, `0` `.apk`/`.aab`/`.keystore`/`.jks`/`local.properties` di `android/`.
+
+### B. `EXECUTED AND FAILED`
+- `cd android && sh ./gradlew --version` -> gagal (`ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.`).
+
+### C. `BLOCKED BY ENVIRONMENT` / `NOT EXECUTED`
+- `./gradlew projects` (**BLOCKED BY ENVIRONMENT** — tidak ada JDK 17 / Gradle runtime).
+- `./gradlew :app:assembleDebug` (**BLOCKED BY ENVIRONMENT** — tidak ada JDK 17 & Android SDK Platform `35` / `build-tools;35.0.0`).
+- `./gradlew :app:testDebugUnitTest` (**BLOCKED BY ENVIRONMENT** — inventaris `33` `@Test` JVM di `FinancialEngineTest.kt` `[5]`, `FoundationP0UnitTest.kt` `[22]`, `PlanningAndSecurityUnitTest.kt` `[6]`; `0` tereksekusi).
+- `./gradlew :app:connectedDebugAndroidTest` (**BLOCKED BY ENVIRONMENT** — inventaris `49` `@Test` instrumentasi di `FinoraDatabaseTest.kt` `[22]`, `FinoraComposeUiTest.kt` `[18]`, `FinoraWidgetAndNotificationTest.kt` `[7]`, `FinoraPinLockScreenUiTest.kt` `[1]`, `FinoraAndroidPerformanceTest.kt` `[1]`; tidak ada Android SDK/emulator/`adb`; `0` tereksekusi).
+- Verifikasi APK `android/app/build/outputs/apk/debug/app-debug.apk` (**BLOCKED / NOT GENERATED**).
+
+## 4. Berkas Dimodifikasi pada P1 & Verifikasi Regresi
+
+- **Berkas kode dimodifikasi:**
+  1. `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`265–266`) — `BUG-P1-01`.
+  2. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` (`68–80`) — `BUG-P1-02`.
+  3. `FINORA_WALKTHROUGH.md` *(penambahan seksi P1 ini pada akhir berkas; baris `1–1264` dipertahankan utuh)*.
+- **Regresi Terverifikasi Secara Statis:** `MED-01`–`MED-06`, P0 v2 `A–F`, Room `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), prinsip akuntansi double-entry `Long` Rupiah tanpa `Float`/`Double` pada inti perhitungan, keamanan fail-closed Keystore/PIN/`FLAG_SECURE`/backup terenkripsi AES-GCM/CSV formula sanitization/WorkManager, seluruh 23 modul arsitektur P0–P4, serta arsitektur offline-first tanpa biaya/iklan/telemetri tetap terjaga utuh. `.github/workflows/android-build.yml`, script Gradle, dan dependensi tidak diubah.
+- **Git & Status Akhir P1:** Kontainer tidak memiliki `.git`; **0 commit, 0 push, 0 sync P1.**  
+- **Gate Status P1:** **`BLOCKED`** *(kode sumber siap untuk eksekusi build/test CI atau mesin lokal JDK 17 + Android SDK 35 setelah remediasi `BUG-P1-01` dan `BUG-P1-02`, namun seluruh kompilasi APK, JVM unit test, dan instrumentation test terblokir oleh tidak tersedianya JDK/Android SDK/emulator di kontainer AI Studio).*
+
+---
+
+# FINORA — P1 TARGETED SOURCE AUDIT, REGRESSION VERIFICATION & REVIEW PACKAGE v1.0
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch:** `Lynna-wh/FINORA` · `main`  
+**Package ID:** `com.finora.finance`  
+**Cakupan:** Audit independen atas perubahan sumber P1 (`BUG-P1-01`, `BUG-P1-02`), verifikasi diff terhadap arsip baseline P0 disetujui (`FINORA_P0_V3_FINAL_REVIEW_V2.zip`), verifikasi regresi (`MED-01`–`MED-06`, P0 v2 `A–F`, Room `v3`), audit cacat statis lintas seluruh berkas Kotlin/XML Android, serta pengemasan bukti tinjauan **`FINORA_P1_INDEPENDENT_REVIEW.zip`**.
+
+## 1. Ringkasan Perubahan Sumber P1 yang Diaudit
+
+Perbandingan SHA-256 terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`42/42` berkas sumber/test/konfigurasi non-walkthrough) memastikan **hanya `2` berkas kode** (plus catatan di `FINORA_WALKTHROUGH.md`) yang berubah dari baseline P0 yang disetujui:
+
+1. **`BUG-P1-01` — `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`265–266`) — TERVERIFIKASI BENAR:**
+   - Implementasi baru: `(0x80 shl 24) or (0x1B shl 16) or (0x1B shl 8) or 0x1B` -> menghasilkan signed 32-bit `@ColorInt` `Int` **`0x801B1B1B.toInt()` (`-2145707237`)**, identik bit-per-bit dengan `android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B)`.
+   - Pemanggil terverifikasi: `MainActivity.kt:1203` (`SystemBarStyle.light(..., lightDarkScrim)` pada `1208, 1213`) dan `FoundationP0UnitTest.kt:279` (`(scrim ushr 24) and 0xFF >= 0x80`).
+   - `app/build.gradle.kts` tidak mengaktifkan `unitTests.isReturnDefaultValues` dan `gradle/libs.versions.toml` tidak memakai Robolectric; seluruh `3` berkas JVM unit test (`FinancialEngineTest.kt`, `FoundationP0UnitTest.kt`, `PlanningAndSecurityUnitTest.kt`, total `33 @Test`) terverifikasi memiliki **0 referensi/import `android.*`** dan `MainActivityKt` tidak memiliki static initializer Android apa pun.
+2. **`BUG-P1-02` — `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` (`68–80`) — TERVERIFIKASI BENAR:**
+   - Kelima receiver Glance di `AndroidManifest.xml:28–83`, kelima XML provider di `res/xml/widget_*_info.xml`, kelima deskripsi di `res/values/strings.xml`, dan implementasi di `FinoraGlanceWidgets.kt` (`1–369`) teraudit selaras:
+     - `QuickActionsWidgetReceiver` (`widget_quick_actions_info.xml`) memang widget pintasan statis tanpa polling Room (`FinoraGlanceWidgets.kt:243–292`), sehingga `android:updatePeriodMillis="0"` disengaja dan test `FinoraWidgetAndNotificationTest.kt:69–74` memverifikasi `assertEquals(..., 0, info.updatePeriodMillis)`.
+     - Keempat widget snapshot data Room (`BalanceOverviewWidgetReceiver`, `MonthlyBudgetWidgetReceiver`, `UpcomingBillsWidgetReceiver`, `FinancialSnapshotWidgetReceiver`) masing-masing mengonfigurasi `android:updatePeriodMillis="1800000"` dan diuji `assertTrue(..., info.updatePeriodMillis > 0)` (`FinoraWidgetAndNotificationTest.kt:75–80`), diikuti pemeriksaan `loadDescription` non-blank untuk kelima provider.
+
+## 2. Audit Cacat Statis Tambahan & Regresi P0
+
+- **Cacat Statis Tambahan (`26` `.kt` + `8` XML):** **0 temuan konkret tambahan** teridentifikasi yang dapat menggagalkan kompilasi Kotlin, Room KSP, unit test JVM, maupun instrumentation test. Tidak ditemukan edit tersisa/tidak disengaja di `MainActivity.kt`, `FinoraWidgetAndNotificationTest.kt`, Gradle scripts, `libs.versions.toml`, atau `.github/workflows/android-build.yml`.
+- **Integritas Regresi P0 (`MED-01`–`MED-06`, P0 v2 `A–F`):** Seluruh berkas inti (`NotificationActionStore.kt`, `NotificationActionReceiver.kt`, `SecurityManagers.kt`, `PinLockScreen.kt`, `FinoraDatabase.kt`, `FinoraRepository.kt`, `FinancialEngine.kt`, `PlanningEngine.kt`, `FinoraGlanceWidgets.kt`, `FinoraWorkers.kt`, `DocumentExporters.kt`, `Entities.kt`, `DefaultSeedData.kt`, `Models.kt`, serta 8 berkas test) **identik 100% byte-per-byte** terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip`. Room schema `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), keamanan Keystore/PIN/biometrik/refund atomik, antrean FIFO notifikasi & ketahanan gagal-commit `SharedPreferences`, serta dukungan penuh arsitektur 23 modul P0–P4 terjaga utuh.
+
+## 3. Status Eksekusi Build/Test, Lingkungan Kontainer & Paket Tinjauan
+
+| Pemeriksaan | Status Aktual | Detail / Keterbatasan Kontainer |
+| :--- | :--- | :--- |
+| `./gradlew :app:assembleDebug` | **BLOCKED / NOT RUN** | Tidak ada `java` / `javac` (JDK 17), `gradle`, `aapt2`, maupun Android SDK 35 di kontainer. |
+| `./gradlew :app:testDebugUnitTest` (`33 @Test`) | **BLOCKED / NOT RUN** | Tidak ada JDK 17 / Gradle runtime di kontainer (`JAVA_HOME` & `ANDROID_HOME` kosong). |
+| `./gradlew :app:connectedDebugAndroidTest` (`49 @Test`) | **BLOCKED / NOT RUN** | Tidak ada Android SDK, `adb`, maupun emulator di kontainer. |
+| Verifikasi statis XML, manifest widget, scan JVM `android.*` & diff P0->P1 | **EXECUTED / VERIFIED** | `8/8` XML valid, `5/5` widget manifest/XML/strings cocok, `0` panggilan `android.*` di `src/test/`, `0` cacat tambahan di `26` berkas `.kt`. |
+
+- **Git Status:** Kontainer tidak memiliki direktori `.git` (`git rev-parse` keluar `128`); **0 commit, 0 push, 0 sync** dilakukan pada audit ini.
+- **Paket Bukti Tinjauan P1:** `FINORA_P1_INDEPENDENT_REVIEW.zip` (disertai `INDEPENDENT_REVIEW_INDEX.md` dan `FILE_INTEGRITY_MANIFEST.txt` SHA-256 untuk seluruh berkas paket; ukuran akhir byte & SHA-256 arsip dihitung serta dilaporkan pada finalisasi arsip).
+- **Status Akhir Audit Sumber P1:** **`SOURCE REVIEW READY`** *(remediasi sumber `BUG-P1-01` & `BUG-P1-02` terverifikasi benar secara statis; eksekusi build/unit/instrumentation test aktual tetap **`BLOCKED / NOT RUN`** hingga dijalankan di CI GitHub Actions atau lingkungan lokal ber-JDK 17 + Android SDK 35 — bukan **`P1 PASS`**).*
+
+
