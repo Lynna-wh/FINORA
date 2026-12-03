@@ -1547,3 +1547,455 @@ Perbandingan SHA-256 terhadap `FINORA_P0_V3_FINAL_REVIEW_V2.zip` (`42/42` berkas
   1. Tinjau diff ketiga berkas secara independen (`FinoraPinLockScreenUiTest.kt`, `FinoraWidgetAndNotificationTest.kt`, `FINORA_WALKTHROUGH.md`).
   2. Sinkronkan perubahan secara manual ke repository `Lynna-wh/FINORA` branch `main`.
   3. Jalankan ulang workflow `FINORA Android Build & Test` (`workflow_dispatch`, `run_instrumentation = true`) dan verifikasi laporan eksekusi aktual untuk `35` JVM tests, `50` instrumentation tests, serta ketiga artefak CI.
+
+---
+
+# FINORA — P1 CI FAILURE INVESTIGATION & TARGETED INSTRUMENTATION REMEDIATION v1
+
+**Tanggal:** 2026-12-02  
+**Repository / Branch Target:** `Lynna-wh/FINORA` · `main` *(commit `78ef0f4217c525c9859ba1170c6ad7f90523d4c2`)*  
+**GitHub Actions Reference:** Run ID **`46885787010`** · Job ID **`143477469961`** (`Android Emulator Instrumentation Tests (Optional)`, step `Run connectedDebugAndroidTest on API 35 Emulator`, task `:app:connectedDebugAndroidTest`)  
+**Status Git & Scope:** Lokal/workspace saja — **`0` commit, `0` push, `0` sync**; `.github/workflows/android-build.yml`, Gradle/dependencies, dan Room schema `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`) **tidak diubah**. Tidak ada ekspansi P2.
+
+## 1. Keterbatasan Akses Log & Artefak CI + Verifikasi Diskrepansi API Emulator
+
+- **Akses Log & Artefak GitHub Actions Terblokir (Tanpa Auth Token di Kontainer):**
+  - `GET /repos/Lynna-wh/FINORA/actions/jobs/143477469961/logs` -> **`HTTP 403 Forbidden`** (endpoint log job GitHub memerlukan autentikasi).
+  - `GET /repos/Lynna-wh/FINORA/actions/artifacts/15607991843/zip` (`finora-androidtest-reports`) -> **`HTTP 401 Unauthorized`**.
+  - Oleh karena itu, daftar tepat ke-12 nama metode `@Test` dan berkas XML JUnit mentah dari Run `46885787010` **tidak dapat diunduh** dari kontainer ini dan **tidak direkonstruksi/dikarang**. Semua akar masalah di bawah diverifikasi langsung dari kode sumber `FinoraApp` + sumber pustaka Maven resmi (`androidx.test:core:1.6.1`, `androidx.room:room-common:2.6.1`, `androidx.compose.ui:ui-test-android:1.7.5`).
+- **Diskrepansi API Emulator ("API 15" vs `api-level: 35`):**
+  - `.github/workflows/android-build.yml:186–198` terkonfirmasi memakai **`api-level: 35`** (`google_apis`, `x86_64`, `pixel_6`, `compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`). Penyebutan "API 15" pada ringkasan gejala kemungkinan merupakan salah ketik dari **API 35** atau **Android 15**; konfigurasi workflow tetap benar pada `api-level: 35` sehingga **tidak ada perubahan workflow yang diperlukan**.
+
+## 2. Akar Masalah Terverifikasi & Remediasi Terarah (`7` Berkas Kode/Tes + Walkthrough)
+
+### A. `FinoraDao` (`@Insert(onConflict = OnConflictStrategy.REPLACE)` vs Foreign Keys SQLite)
+- **Berkas:** `android/app/src/main/java/com/finora/finance/data/local/FinoraDatabase.kt` (`20, 100, 106, 118, 127, 136, 157, 170, 182, 191, 200`).
+- **Akar Masalah:** `OnConflictStrategy.REPLACE` menghasilkan SQLite `INSERT OR REPLACE`, yang **menghapus** baris lama (`DELETE`) sebelum menyisipkan baris baru. Karena `TransactionEntity` (`Entities.kt:44`) mendefinisikan `ForeignKey(..., onDelete = ForeignKey.RESTRICT)` ke `accounts(id)`, pemanggilan `db.dao().upsertAccount(strictAcc.copy(isActive = false))` dan `upsertAccount(flexAcc.copy(isArchived = true))` pada `FinoraDatabaseTest.testOverdraftAndInactiveOrArchivedAccountGuardsAreAtomic` (`340, 360`) melempar **`SQLiteConstraintException: FOREIGN KEY constraint failed (code 1811 SQLITE_CONSTRAINT_TRIGGER)`**. Selain itu, entitas anak pada `budgets` (`BudgetPeriodEntity`), `savings_goals` (`SavingsContributionEntity`), `debts` (`DebtPaymentEntity`), serta `subscriptions` (`SubscriptionPriceHistoryEntity` dan `SubscriptionPaymentEntity`) memakai `onDelete = ForeignKey.CASCADE` (`Entities.kt:123, 155, 197, 329, 343`), sehingga `upsertSubscription` sebelumnya diam-diam menghapus anak riwayat harga/pembayaran di `FinoraRepository.updateSubscriptionAmount` & `markSubscriptionPaid`!
+- **Perbaikan:** Mengganti `@Insert(onConflict = OnConflictStrategy.REPLACE)` dengan **`@Upsert`** (`androidx.room.Upsert`, tersedia di Room `2.6.1`) pada `upsertAccount`, `upsertBudget`, `upsertSavingsGoal`, `upsertDebt`, `upsertRecurring`, `upsertReminder`, `saveSettings`, `upsertSubscription`, `upsertCalendarCustomEvent`, `saveEmergencyFundConfig`, dan `upsertNetWorthSnapshot`. `@Upsert` menjalankan `INSERT` lalu fallback `UPDATE` saat terjadi konflik PK tanpa menghapus baris induk maupun memicu `RESTRICT`/`CASCADE`.
+- **Tes Regresi Baru (`FinoraDatabaseTest.kt:859–942`):**
+  1. `testUpsertAccountPreservesTransactionsAndOpeningBalanceWithoutForeignKeyConflict`
+  2. `testUpsertSubscriptionPreservesPriceHistoryAndPaymentsInsteadOfCascadeDeleting`
+
+### B. `MainActivity.dispatchLaunchIntent(intent)` vs `ActivityScenario.activityMatchesIntent()` (`DESTROYED` vs `RESUMED`)
+- **Berkas:** `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`1280–1286`).
+- **Akar Masalah (Terverifikasi di `androidx.test:core:1.6.1` `ActivityScenario.java`):** `createAndroidComposeRule<MainActivity>()` meluncurkan `MainActivity` dengan `startActivityIntent` beraksi `Intent.ACTION_MAIN`. Enam pengujian di `FinoraComposeUiTest.kt` memanggil `composeRule.activity.dispatchLaunchIntent(Intent(...).apply { action = "com.finora.finance.TEST_..." })`. Sebelumnya `dispatchLaunchIntent` memanggil `setIntent(intent)`, mengubah `activity.getIntent().action` menjadi `"com.finora.finance.TEST_..."`. `ActivityScenario.activityLifecycleObserver` memanggil `activityMatchesIntent(startActivityIntent, activity)` (`startActivityIntent.action == activity.intent.action` -> `false`) sehingga **mengabaikan seluruh transisi siklus hidup berikutnya** (`PAUSED`, `STOPPED`, `DESTROYED`, dan `RESUMED` hasil `recreate()`). Akibatnya, 3 pemanggilan `scenario.recreate()` hang `45 detik` dan ke-6 penutupan `ActivityScenarioRule.after() -> scenario.close()` hang `45 detik` sebelum gagal dengan `Activity never becomes requested state "[DESTROYED]" (last lifecycle transition = "RESUMED")` — sekaligus menjelaskan mengapa total eksekusi CI membengkak melebihi 10 menit (`~6.75 menit` terbuang pada 9 timeout x 45 detik).
+- **Perbaikan:** Menghapus `setIntent(intent)` dari `dispatchLaunchIntent(intent)` sehingga hanya meneruskan `intent` ke `viewModelRef?.enqueueLaunchIntent(intent)`. `onNewIntent(intent)` produksi (`1274–1278`) tidak disentuh.
+
+### C. Race Startup Compose `@Before`, Race `enablePin`, Scrollability & Software-TCG Timeouts
+- **Berkas:**
+  1. `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`378–379, 500–507, 1132–1154, 1894–2000`): Menambahkan flag `@Volatile private var suppressRelockOnPinActivation: Boolean` pada `FinoraViewModel.enablePin()` agar pembaruan Room `pinEnabled = true` dari layar Pengaturan tidak memicu relock seketika akibat balapan dengan kolektor `observeSettings()`, sementara aktivasi eksternal (`repo.updateSettings` langsung) tetap mengunci segera; menambahkan `.verticalScroll(rememberScrollState())` pada ketiga `Column` dialog PIN/Privasi di `SettingsScreenContent` (`1897, 1940, 1983`).
+  2. `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt` (`311–314`): Menambahkan `.verticalScroll(rememberScrollState())` pada `Column` dialog `AlertDialog` pemulihan Keystore agar keyboard lunak (`IME`) API 35 tidak memotong input/tombol konfirmasi.
+  3. `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt`:
+     - Di `@Before resetAppDatabaseForCleanUiState()` (`82–90`): menunggu secara deterministik (`waitUntil(timeoutMillis = 15_000L)`) hingga `vm.settingsState.value` mencapai `isLoaded && phase == StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN && !vm.isLocked.value` dan `"FINORA"` tampil sebelum tes dijalankan (mengatasi kondisi balap `clearAllTables()` -> emisi transient `SETTINGS_DATABASE_ERROR` pada `observeSettings()`).
+     - Di `testHomeScreenPrivacyToggleBottomNavAndRecreation`: menunggu `"FINORA"` ter-render kembali setelah `scenario.recreate()`.
+     - Menambahkan `.performScrollTo()` sebelum `.performClick()` / `.assertIsDisplayed()` untuk kontrol di dalam `verticalScroll` (`switch_screenshot_privacy`, `settings_lock_now_button`, `settings_pin_action_button`, `pin_recovery_button`, `pin_submit_button`, `pin_biometric_button`).
+     - Menaikkan seluruh `waitUntil(timeoutMillis = 5_000L)` dan `CountDownLatch.await(5, ...)` menjadi **`15_000L` / `15 detik`** untuk toleransi komputasi PBKDF2 `100_000` iterasi + Room + `EncryptedSharedPreferences` di emulator software TCG tanpa melemahkan satu pun asersi.
+  4. `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt` (`9, 47`): Menambahkan `.performScrollTo()` sebelum klik `pin_recovery_button`.
+  5. `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` (`328, 410, 493, 592`): Menambahkan `app.repository.ensureInitialSeed()` setelah `app.database.clearAllTables()` di seluruh blok `finally` agar tabel `app_settings` tidak pernah kosong bagi tes berikutnya.
+
+## 3. Verifikasi Statis, Inventaris Uji, Keterbatasan Lokal & SHA-256
+
+| Pemeriksaan | Hasil Aktual | Catatan Kejujuran |
+| --- | --- | --- |
+| Inventaris JVM Unit Tests (`src/test/`) | **`35 @Test` · `0` import `android.*`** | `FinancialEngineTest` (`5`), `FoundationP0UnitTest` (`24`), `PlanningAndSecurityUnitTest` (`6`). |
+| Inventaris Instrumentation Tests (`src/androidTest/`) | **`52 @Test` · `0 @Ignore`** | `FinoraAndroidPerformanceTest` (`1`), `FinoraComposeUiTest` (`19`), `FinoraDatabaseTest` (`24`, `+2` tes `@Upsert`/FK baru), `FinoraPinLockScreenUiTest` (`1`), `FinoraWidgetAndNotificationTest` (`7`). Total suite: `87 @Test`. |
+| Pemindaian Statis Delimiter & Pencarian | **PASS (semua 7 berkas termodifikasi seimbang `{}`/`()`/`[]`)** | `0` sisa `timeoutMillis = 5_000L` di `FinoraComposeUiTest.kt`; `0` `setIntent(` di `dispatchLaunchIntent`; `0` `@Insert(onConflict = OnConflictStrategy.REPLACE)` pada metode `upsert*`/`saveSettings`/`saveEmergencyFundConfig`. |
+| `sh android/gradlew :app:compileDebugAndroidTestKotlin` | **BLOCKED / NOT RUN** | `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` (tidak ada JDK 17, Android SDK 35, `adb`, maupun emulator di kontainer). |
+| `:app:assembleDebug`, `:app:testDebugUnitTest`, `:app:connectedDebugAndroidTest` | **BLOCKED / NOT RUN** | Menunggu sinkronisasi manual ke `Lynna-wh/FINORA` `main` dan eksekusi nyata CI (`run_instrumentation=true`). |
+
+- **SHA-256 Berkas Terkait (Lokal pasca-remediasi):**
+  - `.github/workflows/android-build.yml` *(tidak diubah)*: `642c0bfaf2c563b17f639dab4165e1de88e62aa71d84ad93dcf51e42b43e7dad`
+  - `FinoraDatabase.kt`: `2cc5f39fcbb8211149d86faff09f66406c7e79c95b5cd93c4e15c2f6f5d0e51f`
+  - `MainActivity.kt`: `a4dd74834f533c8ace659f28ebc6a3145344435a0adc4be29aa47cf235c2872a`
+  - `PinLockScreen.kt`: `b8c0720ac901dba0099db7d86679bd0ada7469f0cbe64006d0eda7da2788cd52`
+  - `FinoraDatabaseTest.kt`: `e2eb1318291a1c6abf1b79dc8e55b3f5934274ffc072d52c4d2a9cc1b6cc60a1`
+  - `FinoraComposeUiTest.kt`: `8b6b27ec18134abec2da3370b8c8c56a91ac8dab3b5092bca389d59a42310eaa`
+  - `FinoraPinLockScreenUiTest.kt`: `384c087f310923c75f6b81c66516c7beecfe9667c65ee65bf564c2c65181c2fb`
+  - `FinoraWidgetAndNotificationTest.kt`: `7bec69b63077a030b8395b2d33ecf41e0eef44632a6be2e7a0143bbeb4b85f7a`
+
+## 4. Keputusan Status Gerbang
+
+- **Status:** **`BLOCKED — MORE EVIDENCE REQUIRED`** *(seluruh perbaikan akar masalah terkonfirmasi pada kode aplikasi & test — Room `@Upsert` FK `1811`, `dispatchLaunchIntent` `DESTROYED`/`RESUMED`, race `@Before` & `enablePin`, scrollability IME, dan timeout TCG — siap untuk tinjauan independen dan uji ulang CI; namun log mentah Job `143477469961` (`403`) dan artefak `15607991843` (`401`) tidak dapat diunduh dari GitHub tanpa token auth dan kompilasi/emulator lokal tidak tersedia untuk memastikan apakah terdapat tes tambahan di luar ketiga kategori kegagalan yang teridentifikasi).*
+
+---
+
+# FINORA — P1 v1.1 INDEPENDENT AUDIT CORRECTIONS & PRE-SYNC FINALIZATION
+
+- **Baseline Commit:** `78ef0f4217c525c9859ba1170c6ad7f90523d4c2` (`Lynna-wh/FINORA`, branch `main`)
+- **Audit Pendahulu:** `CONDITIONALLY APPROVED — SPECIFIC CORRECTIONS REQUIRED` *(3 temuan terarah)*
+- **Lingkup Perubahan P1 v1 + v1.1:** `9` berkas termodifikasi (`8` berkas P1 v1 awal + penambahan fokus unit test JVM di `FoundationP0UnitTest.kt`), tanpa modifikasi `.github/workflows/android-build.yml`, tanpa perubahan skema/migrasi Room `version = 3`, tanpa perubahan dependensi Gradle/Compose, tanpa commit/push/sync, dan tanpa memulai P2.
+
+## 1. Perbaikan Temuan Audit
+
+### Finding 01 — Race Condition `suppressRelockOnPinActivation` & `lastEffectivePinEnabled` (`MainActivity.kt`)
+- **Cacat Sebelumnya:** Flag `@Volatile private var suppressRelockOnPinActivation: Boolean` pada `FinoraViewModel` dan mutasi `lastEffectivePinEnabled` yang tidak tersinkronisasi menimbulkan kondisi balap antar-thread `Dispatchers.IO`: apabila `enablePin()` memperbarui `lastEffectivePinEnabled = true` sebelum kolektor `observeSettings()` memproses emisi Room `pinEnabled = true`, syarat `!prev && effectivePinEnabled` bernilai `false`, sehingga `suppressRelockOnPinActivation` tertinggal `true` dan berpotensi menekan relock pada aktivasi PIN eksternal berikutnya setelah `disablePin()`.
+- **Solusi Terstruktur (`MainActivity.kt` `L179–273`, `L473`, `L550–604`, `L1026`, `L1085`, `L1131`, `L1223–1281`):**
+  - Menambahkan `internal enum class PinTransitionAction` (`L179–185`: `SET_LOCKED`, `KEEP_UNLOCKED`, `UNLOCK`, `NO_OP`, `IGNORE_STALE`) dan `internal class PinActivationRelockCoordinator` (`L192–273`) dengan mutual-exclusion monitor `private val lock = Any()`, `stateVersion: Long`, token monotonik `nextActivationToken: Long`, serta `pendingIntentionalToken: Long?`.
+  - `beginIntentionalActivation()` (`L201–205`) menerbitkan token unik terlingkup; `finishIntentionalActivation(token, persistedEnabled)` (`L207–215`) memajukan `stateVersion` bila persistensi berhasil dan hanya membersihkan `pendingIntentionalToken` bila cocok dengan `token` aktif.
+  - `onObservedEffectivePinState(effectivePinEnabled, observedAtVersion)` (`L235–264`) menolak snapshot usang (`observedAtVersion != stateVersion` -> `IGNORE_STALE`), menjaga cold start tetap fail-closed (`prev == null && effectivePinEnabled -> SET_LOCKED`), langsung mengunci saat `pinEnabled` diaktifkan eksternal tanpa token valid, dan mengonsumsi `pendingIntentionalToken` secara atomik pada transisi `!prev && effectivePinEnabled -> KEEP_UNLOCKED`.
+  - Seluruh jalur perubahan status PIN di `FinoraViewModel` telah disatukan ke `pinRelockCoordinator` (`L473`):
+    - `startSecurityInitialization()` (`L550–604`): `markDatabaseSeedError()` (`L564`), pengambilan `observedVersion = pinRelockCoordinator.currentStateVersion()` (`L574`), dan evaluasi `onObservedEffectivePinState(...)` (`L586–600`).
+    - `submitPin()` (`L1026`), `recoverMissingKeystorePin()` (`L1085`), `onBiometricAuthenticated()` (`L1131`): memanggil `markExternalPinEnabled()` setelah perbaikan konfigurasi berhasil.
+    - `enablePin()` (`L1223–1256`): membungkus persistensi dengan `beginIntentionalActivation()` + `finishIntentionalActivation(token, persistedEnabled = true/false)`.
+    - `disablePin()` (`L1258–1281`): memanggil `markPinDisabled()` (`L1265`) saat verifikasi PIN lama berhasil dan PIN dihapus.
+- **Tes Regresi Baru (`+6 @Test`):**
+  1. **JVM Unit Tests (`android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt:1352–1465`, `5 @Test`, `0 android.*`):**
+     - `verifyIntentionalPinActivationStaysUnlockedUnderBothEmissionOrderingsWithoutLeavingStaleToken` (`L1353`)
+     - `verifyExternalPinActivationAlwaysTriggersRelock` (`L1386`)
+     - `verifyIntentionalActivationThenDisableAndExternalReenableAlwaysRelocks` (`L1397`)
+     - `verifyPinActivationPersistenceFailureClearsTokenAndPreservesFailClosedState` (`L1415`)
+     - `verifyOverlappingTokensStaleSnapshotsAndColdStartRemainFailClosed` (`L1429`)
+  2. **Instrumentation Compose/ViewModel/Room Test (`android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt:1682–1754`, `1 @Test`):**
+     - `testIntentionalEnableDisableAndExternalEnableTransitionsEnforceRelockSafely` (`L1683`): memverifikasi kegagalan SQLite trigger `BEFORE UPDATE ON app_settings` (`ENABLE_PIN_DB_FAILED`) saat `enablePin()` gagal bersih tanpa state basi; `enablePin()` yang sukses mempertahankan kondisi unlocked melewati emisi `observeSettings()`; serta `disablePin()` diikuti aktivasi eksternal (`setPin` + `updateSettings { pinEnabled = true }`) langsung memicu layar kunci `pin_lock_screen`.
+
+### Finding 02 — Penyempitan Kenaikan Timeout pada `FinoraComposeUiTest.kt`
+- **Audit Seluruh `74` Wait (`72 waitUntil` + `2 CountDownLatch.await`) Pasca-Edit:**
+  - **`29` wait dipertahankan pada `15_000L`** khusus untuk operasi yang memang berat di emulator software TCG:
+    1. **Cold startup `@Before` Room + Keystore + `EncryptedSharedPreferences` (`1`):** `L85`.
+    2. **`ActivityScenario.recreate()` lifecycle & Compose re-composition (`7`):** `L118, L308, L322, L409, L433, L677, L985`.
+    3. **Inisialisasi `ViewModelProvider(ViewModelStore())` baru + baca Room & Keystore (`4`):** `L594, L618, L1198, L1615`.
+    4. **Komputasi asinkron PBKDF2WithHmacSHA256 `100_000` iterasi (`PinSecurityManager` / `SecurityManagers.kt:111`) & drain pipeline Room setelah unlock (`17`):** `L241, L257, L265, L316, L356, L371, L501, L581, L601, L623, L670, L769, L997, L1112, L1239, L1252, L1619`.
+  - **`41` wait ringan dikembalikan ke `5_000L` / `5 detik` (`39 waitUntil(5_000L)` + `2 CountDownLatch.await(5, TimeUnit.SECONDS)` pada `L1286, L1315`)** untuk transisi UI/navigasi/semantik Compose murni, inspeksi `FLAG_SECURE`, enqueue intent, biometrik mock, state JSON `SharedPreferences`, serta update state setelah `CompletableDeferred.await()` selesai.
+  - **`4` wait baru pada tes regresi `L1706, L1717, L1730, L1740`** seluruhnya menggunakan **`5_000L`**, sehingga total menjadi **`45` wait pada `5_000L`/`5 detik`** (`43` `waitUntil(5_000L)` + `2` `await(5, TimeUnit.SECONDS)`) dan **`29` wait pada `15_000L`**.
+  - `0` penggunaan `Thread.sleep()`, `0` `@Ignore`, dan `0` pelonggaran asersi.
+
+### Finding 03 — Akurasi Nomor Baris Pasca-Edit & Pernyataan Keterbatasan Uji Process-Death
+- **Nomor Baris Aktual Terverifikasi Pasca-Edit P1 v1.1:**
+  - `MainActivity.kt` (`2149` baris):
+    - `PinTransitionAction` / `PinActivationRelockCoordinator`: `L179–273`
+    - `pinRelockCoordinator`: `L473`
+    - `startSecurityInitialization()`: `L550–604` (`markDatabaseSeedError` `L564`, `observeSettings().collect` `L573–602`)
+    - `submitPin()`: `L1005–1054` (`markExternalPinEnabled` `L1026`)
+    - `recoverMissingKeystorePin()`: `L1067–1107` (`markExternalPinEnabled` `L1085`)
+    - `onBiometricAuthenticated()`: `L1109` (`markExternalPinEnabled` `L1131`)
+    - `enablePin()`: `L1223–1256`
+    - `disablePin()`: `L1258–1281`
+    - `onNewIntent()`: `L1370–1374`
+    - `dispatchLaunchIntent()` *(tanpa `setIntent()`)*: `L1376–1381`
+    - Dialog `verticalScroll` `AlertDialog` di `SettingsScreenContent`: `L2012, L2059, L2106` *(ditambah container layar/tab `L1742, L1755, L1785, L1820`)*
+  - `FinoraDatabase.kt` (`426` baris): `11` `@Upsert` (`L20, L100, L106, L118, L127, L136, L157, L170, L182, L191, L200`), `version = 3` (`L238`), `MIGRATION_1_2` (`L264`), `MIGRATION_2_3` (`L273`).
+  - `PinLockScreen.kt` (`413` baris): `.verticalScroll(rememberScrollState())` (`L78, L312`), `testTag` kontrol keamanan (`L71, L145, L156, L165, L253, L272, L297, L324, L339, L349, L356, L386, L392`).
+  - `FinoraDatabaseTest.kt` (`944` baris): `24 @Test`, tes regresi `@Upsert`/FK pada `L859` & `L897`.
+  - `FinoraComposeUiTest.kt` (`1756` baris): `20 @Test`, `@Before` pada `L69`, `74` wait (`29` @ `15_000L`, `43` @ `5_000L`, `2` @ `5s`), tes regresi baru pada `L1683`.
+  - `FinoraPinLockScreenUiTest.kt` (`85` baris): `1 @Test` (`L26`), `.performScrollTo()`, `.assertDoesNotExist()` (`L82`).
+  - `FinoraWidgetAndNotificationTest.kt` (`602` baris): `7 @Test`, `info.loadDescription(context)` (`L81`), pemulihan `ensureInitialSeed()` pasca-`clearAllTables()` (`L228, L328, L342, L412, L440, L497, L557, L598`).
+  - `FoundationP0UnitTest.kt` (`1467` baris): `29 @Test`, `0` import `android.*`, `5` tes `PinActivationRelockCoordinator` pada `L1352–1465`.
+- **Pernyataan Akurasi Uji *Process-Death* (Wajib Akurat):**
+  - Meskipun dua nama pengujian historis memuat frasa `ProcessDeath` (`testNotificationPendingSurvivesRecreationAndProcessDeathAndExecutesOnlyOnceAfterPinUnlock` dan `testRecordPaymentContextSurvivesRecreationAndProcessDeathUntilCleared`), mekanisme yang benar-benar dijalankan di dalam test instrumentation proses-tunggal tersebut adalah:
+    1. Re-kreasi `Activity` via `composeRule.activityRule.scenario.recreate()`,
+    2. Pembuatan instance `FinoraViewModel` baru menggunakan `ViewModelProvider(ViewModelStore(), ...)` di dalam **proses OS instrumentation yang sama**, dan
+    3. Verifikasi persistensi disk/penyimpanan melalui `NotificationActionStore` (`SharedPreferences`) dan Room SQLite.
+  - **Kejujuran Teknis:** Penghentian paksa proses Linux/Android level OS (*real OS-level process kill / cold zygote relaunch*) **TIDAK dieksekusi maupun dibuktikan** oleh harness `ActivityScenario` proses-tunggal ini.
+
+## 2. Verifikasi Statis, Inventaris Uji & Keterbatasan Lokal (P1 v1.1)
+
+| Pemeriksaan | Hasil Aktual | Catatan Kejujuran |
+| --- | --- | --- |
+| Inventaris JVM Unit Tests (`src/test/`) | **`40 @Test` · `0` `@Ignore` · `0` `android.*`** | `FinancialEngineTest` (`5`), `FoundationP0UnitTest` (`29`, `+5` tes `PinActivationRelockCoordinator`), `PlanningAndSecurityUnitTest` (`6`). |
+| Inventaris Instrumentation Tests (`src/androidTest/`) | **`53 @Test` · `0` `@Ignore`** | `FinoraAndroidPerformanceTest` (`1`), `FinoraComposeUiTest` (`20`, `+1` tes transisi `enablePin`/`disablePin`/eksternal), `FinoraDatabaseTest` (`24`), `FinoraPinLockScreenUiTest` (`1`), `FinoraWidgetAndNotificationTest` (`7`). Total suite: **`93 @Test`**. |
+| Integritas Sintaks & Delimiter Kotlin (`8` berkas) | **PASS (`{}=0`, `()=0`, `[]=0`)** | Pemindaian parser mengabaikan string/komentar: seluruh `8` berkas Kotlin seimbang; `0` `Thread.sleep`; `0` `@Ignore`. |
+| Pemindaian Guard P0/P1 | **PASS** | `11` `@Upsert` utuh; `version = 3` & `MIGRATION_1_2` / `MIGRATION_2_3` utuh; `0` `setIntent(` pada `dispatchLaunchIntent`; `.github/workflows/android-build.yml` (`208` baris) identik (`642c0bfa...`). |
+| `sh android/gradlew :app:compileDebugKotlin :app:testDebugUnitTest` | **BLOCKED / NOT RUN** | Keluaran aktual: `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` (tidak ada JDK 17, Android SDK 35, `adb`, maupun emulator di kontainer; tidak ada `.git` lokal di workspace). |
+| `:app:assembleDebug`, `:app:connectedDebugAndroidTest` | **BLOCKED / NOT RUN** | Menunggu tinjauan independen, sinkronisasi manual ke `Lynna-wh/FINORA` `main`, dan eksekusi GitHub Actions nyata (`run_instrumentation=true`). |
+
+- **SHA-256 Berkas Termodifikasi & Pembanding (Lokal P1 v1.1, sebelum penulisan log walkthrough ini):**
+  - `.github/workflows/android-build.yml` *(tidak diubah)*: `642c0bfaf2c563b17f639dab4165e1de88e62aa71d84ad93dcf51e42b43e7dad`
+  - `FinoraDatabase.kt`: `2cc5f39fcbb8211149d86faff09f66406c7e79c95b5cd93c4e15c2f6f5d0e51f`
+  - `MainActivity.kt`: `8be70016ad001234e83810c5671192d7568d98772f2c1156d83d874eb9f77164`
+  - `PinLockScreen.kt`: `b8c0720ac901dba0099db7d86679bd0ada7469f0cbe64006d0eda7da2788cd52`
+  - `FinoraDatabaseTest.kt`: `e2eb1318291a1c6abf1b79dc8e55b3f5934274ffc072d52c4d2a9cc1b6cc60a1`
+  - `FinoraComposeUiTest.kt`: `b5a18507e518e13f4f702531edb0332cf8ff93b140678c7d236745dbc2b81119`
+  - `FinoraPinLockScreenUiTest.kt`: `384c087f310923c75f6b81c66516c7beecfe9667c65ee65bf564c2c65181c2fb`
+  - `FinoraWidgetAndNotificationTest.kt`: `7bec69b63077a030b8395b2d33ecf41e0eef44632a6be2e7a0143bbeb4b85f7a`
+  - `FoundationP0UnitTest.kt`: `7ba70603cf6aba7b958c870ffb9b79e390222fa75b3c7c7e477b5027faee966`
+
+## 3. Keputusan Status Gerbang P1 v1.1
+
+- **Status:** **`READY FOR INDEPENDENT REVIEW`** *(seluruh 3 temuan audit independen — penggantian `@Volatile suppressRelockOnPinActivation` dengan `PinActivationRelockCoordinator` teruji JVM & Compose, penyempitan timeout menjadi `29 @ 15_000L` vs `45 @ 5_000L/5s`, serta koreksi nomor baris pasca-edit & akurasi cakupan uji process-death — telah diselesaikan tanpa mengubah alur CI, skema DB, atau aturan finansial FINORA. Eksekusi kompilasi Kotlin & emulator Android tetap menunggu tinjauan independen sebelum sinkronisasi manual dan CI run).*
+
+---
+
+# FINORA — P1 v1.2 PIN SECURITY STATE CONCURRENCY FIX & REGRESSION HARDENING
+
+- **Baseline Commit:** `78ef0f4217c525c9859ba1170c6ad7f90523d4c2` (`Lynna-wh/FINORA`, branch `main`)
+- **Temuan Audit Pendahulu (P1 v1.1 ZIP):** `PinActivationRelockCoordinator` mengambil `observedVersion = pinRelockCoordinator.currentStateVersion()` **di dalam kolektor `observeSettings()` setelah emisi masuk ke kolektor**, sehingga emisi lama yang tertunda dalam antrean dapat menerima versi terbaru, lolos perbandingan `observedAtVersion != stateVersion`, dan salah mengubah status kunci/pengaturan.
+- **Lingkup Perubahan P1 v1.2:** Perbaikan terarah pada **`3` berkas kode/tes** (`MainActivity.kt`, `FoundationP0UnitTest.kt`, `FinoraComposeUiTest.kt`) + pembaruan **`FINORA_WALKTHROUGH.md`** (`10` berkas total pada set P1 v1 + v1.1 + v1.2 terhadap baseline `78ef0f42...`, tanpa modifikasi `.github/workflows/android-build.yml`, tanpa perubahan Room schema/migrasi `version = 3`, tanpa perubahan dependensi Gradle/Compose, tanpa commit/push/sync, dan tanpa memulai P2).
+
+## 1. Akar Masalah Versi Pasca-Emisi & Solusi Otoritatif (`PinSecurityController`)
+
+- **Mengapa Pendekatan Versi di Kolektor Sebelumnya Tidak Sah:** Room `observeSettings()` tidak menyertakan nomor urut transaksi atau bukti versi saat emisi terjadi; pembacaan `currentStateVersion()` di dalam lambda `collect` hanya membuktikan versi saat kolektor **berhasil dieksekusi**, bukan saat snapshot database tersebut dibuat.
+- **Desain Baru (`MainActivity.kt`):**
+  1. **`FinoraApp.settingsFlowProvider` (`L124–126`):** Hook test-safe internal (`@Volatile`) dengan default `{ repository.observeSettings() }`, memungkinkan uji Compose/ViewModel nyata menginjeksikan emisi tertunda di atas `repository.observeSettings()` tanpa melemahkan produksi.
+  2. **`PinTransitionAction` & `PinSecurityController` (`L189–832`):** Menggantikan sepenuhnya `PinActivationRelockCoordinator`, `IGNORE_STALE`, `pinRelockCoordinator`, dan `@Volatile suppressRelockOnPinActivation`.
+     - **Flow Sebagai Sinyal Invalidasi (`L279–356`):** `start()` menginisialisasi seed fail-closed (`L252–277`), lalu mengamati `observeSettings()` menggunakan **`.collectLatest {}`** (`L285`) dan membungkus kegagalan aliran secara fail-closed (`L303–327`).
+     - **Pembacaan Awal Dapat Dibatalkan + Proteksi `preEpoch != currentEpoch` (`L329–355`):** Kolektor mencatat `preEpoch` dari `opLock`, menjalankan pra-baca yang dapat dibatalkan (`collectLatest` membatalkan kolektor lama dan merambatkan `CancellationException` -> `cancelledCollectorCountForTest`), lalu **di dalam `stateMutex.withLock`** memeriksa ulang `preEpoch != currentEpoch` (`rejectedStaleCollectorCountForTest`) serta memanggil **`reconcileFromAuthoritativeLocked()`** (`L358–417`).
+     - **Mutasi Keamanan Teratomisasi Di Bawah `stateMutex`:**
+       - `enablePin(newPin)` (`L419–565`): Menjalankan PBKDF2/Keystore (`setKeystorePin`) di luar `stateMutex` agar tidak men-deadlock kolektor atau `disablePin` yang berjalan bersamaan, dilindungi `earlyAbort` dan pengecekan pasca-Keystore di bawah `stateMutex`: membatalkan aktivasi bila `lastDisableEpoch > startEpoch` (membersihkan penulisan Keystore terlambat via `clearKeystorePin()` bila belum digantikan aktivasi lebih baru), membatalkan bila `lastExternalLockEpoch > startEpoch` tanpa menimpa PIN eksternal, menghormati `completedEnableOpId > opId` jika aktivasi lebih baru sudah selesai, dan menjaga status tetap fail-closed jika `updateSettings` gagal (sehingga mismatch Keystore vs DB langsung mengunci `SECURITY_CONFIGURATION_MISMATCH`).
+       - `disablePin(currentPin)` (`L567–625`): Verifikasi Keystore di luar kunci, lalu di bawah `stateMutex` menaikkan `securityEpoch`/`lastDisableEpoch`, menghapus PIN Keystore, memersistensikan `pinEnabled = false, biometricEnabled = false`, memastikan Keystore benar-benar kosong, dan menyinkronkan `SETTINGS_AVAILABLE` + `_isLocked = false` (atau fail-closed bila persistensi/penghapusan gagal).
+       - `verifyAndUnlock(candidate, onWrongPin)` (`L627–694`): Verifikasi Keystore di luar kunci, lalu di bawah `stateMutex` menyinkronkan `pinEnabled = true` jika ada mismatch DB vs Keystore, memperbarui `_settingsState`, menaikkan `securityEpoch`, dan membuka `_isLocked = false`.
+       - `recoverMissingKeystorePin(newPin)` (`L696–743`) & `onBiometricAuthenticated()` (`L745–799`): Ter serialisasi penuh di bawah `stateMutex`, menyinkronkan DB/Keystore + audit log `SECURITY_KEYSTORE_RECOVERY`, dan menaikkan `securityEpoch`.
+       - `lockNow()` (`L801–809`), `relockOnForegroundIfTimedOut()` (`L811–823`), dan `updateDisplayPreferenceOptimistically()` (`L825–841`): Terhubung ke `securityController` tanpa memicu relock palsu atau merusak guard PIN.
+  3. **Audit Pemanggil `FinoraViewModel` (`L1036–1716`):** Seluruh jalur keamanan (`startSecurityInitialization` `L1129`, `submitPin` `L1532`, `recoverMissingKeystorePin` `L1581`, `onBiometricAuthenticated` `L1604`, `lockNow` `L1625`, `onAppForegrounded` `L1635`, `enablePin` `L1684`, `disablePin` `L1693`, `setBiometricEnabled`/`toggleHideAmounts`/`setThemeMode`/`setScreenshotPrivacy` `L1662–1716`) didelegasikan bersih ke `securityController`. `onNewIntent` (`L1796`) dan `dispatchLaunchIntent` tanpa `setIntent()` (`L1802`) tetap utuh.
+
+## 2. Penguatan Uji Regresi Konkurensi (JVM & Instrumentation)
+
+1. **10 Uji Konkurensi JVM Deterministik (`FoundationP0UnitTest.kt:1363–1992`, `0` `Thread.sleep()`, `0` import `android.*`, `runTest` + `StandardTestDispatcher`):**
+   - `verifyConcur01_intentionalEnableCompletesBeforeRoomEmissionAndStaysUnlocked` (`L1443`) — Skenario 1: Commit DB+Keystore selesai sebelum emisi Room -> tetap unlocked.
+   - `verifyConcur02_delayedOutdatedFalseEmissionAfterEnableCannotOverrideOrUnlock` (`L1478`) — Skenario 2: Emisi usang `pinEnabled=false` pasca-aktivasi maupun pasca-`lockNow()` tidak membatalkan PIN atau membuka kunci.
+   - `verifyConcur03_overlappingEnablesWhereAFailsAndBSucceedsConvergesSafely` (`L1524`) — Skenario 3: Aktivasi bertumpuk A gagal & B sukses -> status konvergen ke PIN valid milik B dan unlocked.
+   - `verifyConcur04_overlappingEnablesBothSucceedBFinishesBeforeAAndStaysUnlocked` (`L1577`) — Skenario 4: Aktivasi bertumpuk A & B keduanya sukses (B selesai lebih dulu) -> tetap unlocked, konsisten, dan tahan emisi tertunda.
+   - `verifyConcur05_disablePinWhileEnablePendingCleansLateKeystoreAndStaysUnlocked` (`L1628`) — Skenario 5: `disablePin` saat `enablePin` masih tertahan -> membatalkan enable tertahan, membersihkan Keystore terlambat, dan tahan emisi `pinEnabled=true` usang.
+   - `verifyConcur06_externalActivationLocksWhileEnablePendingAndAbortsEnable` (`L1685`) — Skenario 6: Aktivasi eksternal mengunci aplikasi saat `enablePin` masih tertahan -> langsung mengunci, membatalkan enable tertahan, dan mempertahankan PIN eksternal.
+   - `verifyConcur07_databaseSeedErrorOnStartupRemainsFailClosed` (`L1731`) — Skenario 7: Error seed database saat startup tetap fail-closed (`SETTINGS_DATABASE_ERROR`, terkunci).
+   - `verifyConcur08_keystoreAndDatabaseMismatchesRemainFailClosed` (`L1757`) — Skenario 8: Ketidakcocokan dua arah Keystore/DB (termasuk kegagalan DB setelah penulisan Keystore pada `enablePin`) tetap fail-closed (`SECURITY_CONFIGURATION_MISMATCH`, terkunci).
+   - `verifyConcur09_rapidEmissionBurstCancelsPriorCollectorAndStaleEpochRejectsOutdatedPass` (`L1822`) — Skenario 9: Burst emisi membatalkan kolektor sebelumnya melalui `collectLatest` (`cancelledCollectorCountForTest >= 2`), dan kolektor lama sebelum `stateMutex` dengan `preEpoch != currentEpoch` ditolak deterministik (`rejectedStaleCollectorCountForTest == 1`).
+   - `verifyConcur10_unlockBiometricRecoveryLockNowAndForegroundTimeoutUnderConcurrentEmissions` (`L1896`) — Skenario 10: `verifyAndUnlock` (PIN salah + benar + sinkronisasi mismatch DB), `lockNow()`, `onBiometricAuthenticated()`, `relockOnForegroundIfTimedOut()`, serta `recoverMissingKeystorePin()` + audit log di bawah emisi Room konkuren.
+2. **Perluasan Uji Instrumentation Compose/ViewModel/Room Nyata (`FinoraComposeUiTest.kt:75, 1690–1817`):**
+   - `@Before resetAppDatabaseForCleanUiState` (`L75`) me-reset `app.settingsFlowProvider = { app.repository.observeSettings() }`.
+   - `testIntentionalEnableDisableAndExternalEnableTransitionsEnforceRelockSafely` (`L1690`) menggabungkan `app.repository.observeSettings()` dengan aliran injeksi terkendali untuk memverifikasi secara end-to-end dengan Room + `PinSecurityManager` + UI `pin_lock_screen`:
+     1. Kegagalan persistensi trigger SQLite `fail_enable_pin_update` -> `SECURITY_CONFIGURATION_MISMATCH` + terkunci (`isLocked == true`), tanpa state basi.
+     2. `enablePin("4826")` berhasil -> tetap unlocked (`PIN_CONFIGURED`, tanpa `pin_lock_screen`).
+     3. Injeksi emisi tertunda `pinEnabled = false` (saat unlocked maupun setelah `vm.lockNow()` saat `pin_lock_screen` tampil) tidak menurunkan `PIN_CONFIGURED` maupun membuka kunci; dilanjutkan unlock nyata via `vm.submitPin("4826")`.
+     4. `vm.disablePin("4826")` berhasil dan tetap unlocked melewati injeksi emisi tertunda `pinEnabled = true`; kemudian aktivasi eksternal (`realPinManager.setPin("1357")` + `updateSettings { pinEnabled = true }`) langsung memicu `pin_lock_screen`.
+
+## 3. Verifikasi Statis, Inventaris Uji, Keterbatasan Lokal & SHA-256 (P1 v1.2)
+
+| Pemeriksaan | Hasil Aktual | Catatan Kejujuran |
+| --- | --- | --- |
+| Inventaris JVM Unit Tests (`src/test/`) | **`45 @Test` · `0` `@Ignore` · `0` `android.*`** | `FinancialEngineTest` (`5`), `FoundationP0UnitTest` (`34`: `24` baseline + `10` tes konkurensi `PinSecurityController`), `PlanningAndSecurityUnitTest` (`6`). `0` `Thread.sleep()`. |
+| Inventaris Instrumentation Tests (`src/androidTest/`) | **`53 @Test` · `0` `@Ignore`** | `FinoraAndroidPerformanceTest` (`1`), `FinoraComposeUiTest` (`20`, termasuk perluasan `testIntentionalEnableDisableAndExternalEnableTransitionsEnforceRelockSafely`), `FinoraDatabaseTest` (`24`), `FinoraPinLockScreenUiTest` (`1`), `FinoraWidgetAndNotificationTest` (`7`). Total suite: **`98 @Test`**. `0` `Thread.sleep()`. |
+| Audit Wait/Timeout `FinoraComposeUiTest.kt` | **`30 @ 15_000L` · `47 @ 5_000L/5s` · `3 withTimeout(5_000L)`** | Penambahan `1` wait `15_000L` khusus PBKDF2 `vm.submitPin("4826")` (`29 -> 30`) dan `2` `waitUntil(5_000L)` ringan + `3` `withTimeout(5_000L)` deterministik atas `reconciliationCount`. |
+| Pemindaian Delimiter & Guard P0/P1 | **PASS (`{}=0`, `()=0`, `[]=0` semua berkas Kotlin)** | `0` sisa `PinActivationRelockCoordinator`, `IGNORE_STALE`, `pinRelockCoordinator`, atau `suppressRelockOnPinActivation`; `11 @Upsert` & `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`) utuh; `0` `setIntent(` pada `dispatchLaunchIntent`; `.github/workflows/android-build.yml` & Gradle/deps tidak berubah. |
+| `sh android/gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:connectedDebugAndroidTest` | **BLOCKED / NOT RUN** | Keluaran nyata: `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` (kontainer tidak memiliki JDK 17, Android SDK 35, `adb`, emulator, maupun `.git`). |
+
+- **SHA-256 Berkas Terkait & Pembanding (Lokal P1 v1.2, sebelum penulisan log walkthrough ini):**
+  - `.github/workflows/android-build.yml` *(tidak diubah)*: `642c0bfaf2c563b17f639dab4165e1de88e62aa71d84ad93dcf51e42b43e7dad`
+  - `android/gradle/libs.versions.toml` *(tidak diubah)*: `2f89d22c06951745110c7bca75851d81aac380ebca6b7fb1871ef117a04e1197`
+  - `android/app/build.gradle.kts` *(tidak diubah)*: `d533f91e8b423527d5a1be4643283ac44217ff2219ab99569c00ab3e059e7729`
+  - `android/app/src/main/java/com/finora/finance/data/local/FinoraDatabase.kt` *(dipertahankan P1 v1)*: `2cc5f39fcbb8211149d86faff09f66406c7e79c95b5cd93c4e15c2f6f5d0e51f`
+  - `android/app/src/main/java/com/finora/finance/MainActivity.kt` *(diperbarui P1 v1.2, `2574` baris)*: `29ba56c24baef59acaaa1c3963c93e76250a697d76993be4a0e464e5105d4d2c`
+  - `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt` *(dipertahankan P1 v1)*: `b8c0720ac901dba0099db7d86679bd0ada7469f0cbe64006d0eda7da2788cd52`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt` *(dipertahankan P1 v1)*: `e2eb1318291a1c6abf1b79dc8e55b3f5934274ffc072d52c4d2a9cc1b6cc60a1`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` *(diperbarui P1 v1.2, `1818` baris)*: `cbdb967ef4a52bacbf1c5036805975d6256bbaed7bcb11d66ba86d581d038a63`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt` *(dipertahankan P1 v1)*: `384c087f310923c75f6b81c66516c7beecfe9667c65ee65bf564c2c65181c2fb`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` *(dipertahankan P1 v1)*: `7bec69b63077a030b8395b2d33ecf41e0eef44632a6be2e7a0143bbeb4b85f7a`
+  - `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` *(diperbarui P1 v1.2, `1992` baris)*: `1027e13f8209866a703f19f6612ca4ab86532e6df28d29078299e05d3b14a281`
+
+## 4. Keputusan Status Gerbang P1 v1.2
+
+- **Status:** **`READY FOR INDEPENDENT REVIEW`** *(seluruh akar masalah konkurensi versi pasca-emisi pada kolektor `observeSettings()` telah digantikan dengan `PinSecurityController` otoritatif tersinkronisasi `Mutex` + `collectLatest` + revalidasi DB/Keystore + pembatalan operasi usang berdasar epoch, disertai 10 uji JVM deterministik `runTest` dan perluasan uji Compose/Room end-to-end; kompilasi & eksekusi CI nyata menunggu tinjauan independen sebelum sinkronisasi manual ke `Lynna-wh/FINORA` `main`).*
+
+
+
+
+---
+
+# P1 v1.3 — KEYSTORE WRITE RACE & STALE FLOW FAILURE REMEDIATION
+
+> **Basis Audit:** Tinjauan independen arsip `FINORA_P1_V1_2_INDEPENDENT_SOURCE_AUDIT.zip` (`Lynna-wh/FINORA`, branch `main`, baseline `78ef0f4217c525c9859ba1170c6ad7f90523d4c2`).  
+> **Cakupan:** Perbaikan terarah atas dua temuan konkurensi tersisa (`Audit Finding 1` — race penulisan Keystore di `enablePin`, dan `Audit Finding 2` — kegagalan aliran Room tertunda di `processObservedEmission`) beserta pengujian regresi JVM deterministik dan verifikasi keselarasan instrumentation. Tidak mengubah skema Room (`version = 3`), migrasi, DAO (`11 @Upsert`), Gradle/dependensi, workflow CI, maupun fitur P2.
+
+## 1. Root Cause & Perbaikan Finding 1 — Keystore Write Race pada `PinSecurityController.enablePin`
+
+### Akar Masalah (P1 v1.2)
+1. Pada v1.2, `setKeystorePin(newPin)` (yang menjalankan PBKDF2 100.000 putaran + penulisan `EncryptedSharedPreferences`) dijalankan di luar kunci. Akibatnya, operasi `enablePin("1111")` (`A`) yang tertunda setelah validasi awal dapat melanjutkan menulis ke Keystore **setelah** operasi `enablePin("2222")` (`B`) sudah menulis dan melakukan komit `completedEnableOpId`, menimpa PIN valid `"2222"` secara diam-diam.
+2. Selain itu, fase komit `enablePin` sebelumnya dapat mengembalikan `Result.success(Unit)` hanya karena `completedEnableOpId > opId` atau `isKeystorePinConfigured()` bernilai `true`, tanpa memverifikasi bahwa PIN yang tersimpan di Keystore benar-benar milik operasi yang dikomit.
+
+### Perbaikan Sumber (P1 v1.3)
+1. **Pemisahan PBKDF2 dari Mutasi Keystore (`android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt:62–100`):**
+   - Menambahkan `PreparedPinMaterial(hashBase64, saltBase64)` (`L62–65`), `preparePinMaterial(pin)` (`L67–75`, menjalankan PBKDF2-HMAC-SHA256 100.000 iterasi murni tanpa menyentuh `SharedPreferences`), `commitPreparedPinMaterial(material)` (`L77–84`), dan `matchesPreparedPinMaterial(material)` (`L86–96`, perbandingan `MessageDigest.isEqual` tanpa efek samping terhadap `KEY_FAILED`/`KEY_LOCKED_UNTIL`).
+   - `PinManagerContract` tidak berubah; `override fun setPin(pin)` (`L98–100`) tetap kompatibel dengan mendelegasikan ke `commitPreparedPinMaterial(preparePinMaterial(pin))`.
+   - `FinoraViewModel.securityController` (`MainActivity.kt:1303–1322`) menyambungkan `prepareKeystorePin`, `writePreparedKeystorePin`, dan `verifyStoredKeystorePinMatches` ke metode `PinSecurityManager` tersebut (dengan fallback aman bagi implementasi mock `PinManagerContract` seperti tes single-flight instrumentation).
+2. **Protokol `enablePin` 3-Fase Terserialisasi & Guard Kepemilikan (`MainActivity.kt:234–249, 488–748`):**
+   - Urutan kunci ketat ketika bersarang: **`stateMutex -> keystoreWriteMutex`** (plus `opLock` untuk guard primitif ringan; bebas deadlock).
+   - **Fase 1 (tanpa mutex):** Menjalankan `prepareKeystorePin(newPin)` (PBKDF2) di luar kedua mutex + titik hook pengujian `onBeforeKeystoreWriteInEnableForTest`.
+   - **Fase 2 (di bawah `keystoreWriteMutex`):** Sebelum menulis Keystore, memeriksa `lastDisableEpoch > startEpoch`, `lastExternalLockEpoch > startEpoch`, `completedEnableOpId > opId`, dan `maxClaimedKeystoreOpId > opId`. Hanya penulis pemenang yang mengklaim `maxClaimedKeystoreOpId = opId` & `activeKeystoreWriterOpId = opId`, lalu memanggil `writePreparedKeystorePin(...)`.
+   - **Pembersihan Pembatalan Terjaga (`cleanupOwnUncommittedWriteOnCancel`, `L488–512`):** Jika coroutine `enablePin` dibatalkan setelah menulis Keystore (sebelum/selama Fase 3), blok `NonCancellable` di bawah `stateMutex -> keystoreWriteMutex` **hanya** menghapus Keystore bila `activeKeystoreWriterOpId == opId && completedEnableOpId < opId`, sehingga pembatalan operasi `A` yang sudah disalip operasi lebih baru `B` **tidak pernah** menghapus PIN valid `B`. `CancellationException` selalu dirambatkan.
+   - **Fase 3 (di bawah `stateMutex -> keystoreWriteMutex`):** Memeriksa ulang pembatalan (`lastDisableEpoch`, `lastExternalLockEpoch`, `activeKeystoreWriterOpId != opId || completedEnableOpId > opId`), memersistensikan DB (`pinEnabled = true`), lalu memverifikasi `isKeystorePinConfigured()` **dan** `verifyStoredKeystorePinMatches(newPin, preparedPayload)` **dan** `activeKeystoreWriterOpId == opId`. Jika tidak cocok, wajib kembali `Result.failure(...)` secara fail-closed (`SECURITY_CONFIGURATION_MISMATCH` / `reconcileFromAuthoritativeLocked`).
+3. **Konsistensi Penulis Keamanan Lainnya (`MainActivity.kt:750–1054`):**
+   - `disablePin` (`L750–826`) menggunakan `stateMutex -> keystoreWriteMutex`, mereset `activeKeystoreWriterOpId = 0L`, menaikkan `lastDisableEpoch` & `lastSecurityCommitEpoch`, dan mengunci fail-closed bila DB write gagal pasca-penghapusan Keystore (`failClosedPhase`).
+   - `recoverMissingKeystorePin` (`L903–993`) menyiapkan materi PIN di luar kunci, memperoleh `stateMutex -> keystoreWriteMutex`, mengklaim `maxClaimedKeystoreOpId` & `activeKeystoreWriterOpId`, memverifikasi `verifyStoredKeystorePinMatches`, memersistensikan DB + audit log, dan menaikkan `completedEnableOpId` & `lastSecurityCommitEpoch`.
+
+## 2. Root Cause & Perbaikan Finding 2 — Stale Flow Failure Override pada `PinSecurityController`
+
+### Akar Masalah (P1 v1.2)
+1. Saat `observeSettings()` memancarkan `Result.failure`, kolektor langsung memperoleh `stateMutex`, menaikkan `securityEpoch`, dan memaksa `SETTINGS_DATABASE_ERROR` + `_isLocked = true` tanpa mengecek apakah kegagalan berasal dari kolektor/subskripsi usang sebelum komit keamanan baru, sementara `.catch` langsung menghentikan aliran secara permanen tanpa pemulihan pasca-gangguan transien.
+2. Pada `reconcileFromAuthoritativeLocked`, jika status sebelumnya sudah `lastEffectivePinEnabled == true` (mis. user dalam keadaan `PIN_CONFIGURED` terbuka) lalu terjadi `SETTINGS_DATABASE_ERROR` atau `SECURITY_CONFIGURATION_MISMATCH`, aksi bisa jatuh ke `NO_OP` alih-alih memaksa `_isLocked = true`.
+
+### Perbaikan Sumber (P1 v1.3)
+1. **Proteksi Kegagalan Aliran dalam `processObservedEmission` (`MainActivity.kt:346–420`):**
+   - `CancellationException` selalu dirambatkan (tidak pernah ditangkap sebagai error DB ataupun ditelan).
+   - Untuk `storedResult.isFailure`, kolektor merekam `preEpoch` sebelum jeda pengujian/pembacaan, lalu di dalam `stateMutex.withLock` menolak kolektor basi bila `preEpoch != currentEpoch` (`rejectedStaleCollectorCountForTest += 1`, `staleFlowFailureIgnoredCountForTest += 1`).
+   - Untuk kegagalan yang datang pada subskripsi sebelum komit baru (`lastSecurityCommitEpoch > subscriptionEpoch`), `reconcileFromAuthoritativeLocked` merevalidasi DB & Keystore otoritatif dengan `flowObservationError = null` sehingga komit valid yang sehat tidak tertimpa oleh kegagalan aliran tertunda (`staleFlowFailureIgnoredCountForTest += 1`), sedangkan bila DB otoritatif sendiri rusak, sistem tetap jatuh fail-closed.
+2. **Transisi Fail-Closed Saat Terbuka & Pemulihan Aliran Terbatas (`MainActivity.kt:306–338, 441–468`):**
+   - `reconcileFromAuthoritativeLocked` (`L444–466`) menambahkan `failClosedPhase` (`SETTINGS_DATABASE_ERROR` / `SECURITY_CONFIGURATION_MISMATCH`): bila `failClosedPhase && !_isLocked.value`, wajib memicu `PinTransitionAction.SET_LOCKED` meskipun `lastEffectivePinEnabled` sebelumnya `true`.
+   - `start()` (`L306–337`) menerapkan loop resubskripsi terbatas (`maxTransientFlowRetries = 3`, `delay(100L)`, direset ke `0` pada setiap emisi sehat) dengan `subscriptionEpoch` baru per percobaan agar gangguan aliran DB transien pulih otomatis saat DB sehat kembali, sementara error persisten tetap fail-closed tanpa infinite spin.
+
+## 3. Cakupan Pengujian & Verifikasi Statis (P1 v1.3)
+
+1. **7 Grup Uji Konkurensi JVM Deterministik Baru + Pembaruan v1.2 (`FoundationP0UnitTest.kt:1367–2620`, total `17` tes konkurensi `verifyConcur01`–`verifyConcur17`):**
+   - Seluruhnya memakai `runTest` + `StandardTestDispatcher` + `CompletableDeferred` (`0` `Thread.sleep()`, `0` `@Ignore`, `0` import `android.*`), disertai hook sebelum (`onBeforeKeystoreWriteInEnableForTest`, `preparePinHook`) dan sesudah (`onAfterKeystoreWriteInEnableForTest`, `preSetPinHook`, `postSetPinHook`) batas penulisan Keystore serta pemeriksaan nilai PIN tersimpan aktual (`storedKeystorePin` & `keystoreWrites`).
+   - `verifyConcur03`–`verifyConcur06` disesuaikan ke protokol Fase 2 terserialisasi & Requirement 8 (penolakan false success jika Keystore akhir bukan milik operasi).
+   - `verifyConcur11` (`L2034`): Aktivasi tertunda `A` sebelum penulisan Keystore tidak dapat menimpa aktivasi `B` yang sudah komit; `"2222"` tetap utuh.
+   - `verifyConcur12` (`L2085`): Pemulihan Keystore vs `enablePin` tertunda, plus deteksi tamper Keystore pasca-tulis gagal secara jujur (tidak pernah mengembalikan `Result.success`).
+   - `verifyConcur13` (`L2151`): `disablePin` saat `enablePin` tertahan sebelum penulisan Keystore + kegagalan `clearKeystorePin()` vs kegagalan persistensi DB pasca-clear (fail-closed locked).
+   - `verifyConcur14` (`L2238`): Pembatalan coroutine `enablePin` menghapus PIN tak terkomit miliknya sendiri, **tidak pernah** menghapus PIN valid milik operasi lebih baru `B`, dan selalu merambatkan `CancellationException`.
+   - `verifyConcur15` (`L2329`): Kegagalan Flow tertunda dari subskripsi lama maupun yang terjebak sebelum `stateMutex` selama/setelah `enablePin` tidak menimpa `PIN_CONFIGURED` atau memicu kunci palsu.
+   - `verifyConcur16` (`L2431`): Kegagalan Flow/DB nyata (baik saat tanpa PIN maupun saat `PIN_CONFIGURED` terbuka) masuk ke `SETTINGS_DATABASE_ERROR` + `_isLocked = true`.
+   - `verifyConcur17` (`L2504`): Pemulihan pasca-gangguan Flow transien (baik saat non-PIN kembali ke `SETTINGS_AVAILABLE` unlocked maupun saat PIN aktif kembali ke `PIN_CONFIGURED` tetap terkunci aman) serta propagasi pembatalan kolektor `collectLatest`.
+2. **Audit Keselarasan Instrumentation Tests (`FinoraComposeUiTest.kt`):**
+   - Ditinjau lengkap (`L1278–1393`, `L1580–1615`, `L1690–1817`). Seluruh tes UI/Room/ViewModel (`PinManagerContract` single-flight recovery & trigger SQLite fail-closed & relock transisi) selaras tanpa modifikasi paksa. Hitungan tunggu tetap utuh: `30 @ 15_000L`, `45 @ 5_000L` `waitUntil`, `2 @ 5s` `CountDownLatch.await`, `3 @ 5_000L` `withTimeout`.
+
+| Pemeriksaan | Hasil Aktual (P1 v1.3) | Detail |
+| --- | --- | --- |
+| Inventaris JVM Unit Tests (`src/test/`) | **`52 @Test` · `0 @Ignore` · `0` `android.*`** | `FinancialEngineTest` (`5`), `FoundationP0UnitTest` (`41`: `24` baseline + `17` konkurensi P1), `PlanningAndSecurityUnitTest` (`6`), `0 Thread.sleep()`. |
+| Inventaris Instrumentation Tests (`src/androidTest/`) | **`53 @Test` · `0 @Ignore`** | Total keseluruhan suite: **`105 @Test`**, `0 Thread.sleep()`. |
+| Keseimbangan Delimiter & Guard P0/P1 | **PASS** | `MainActivity.kt`, `SecurityManagers.kt`, `FoundationP0UnitTest.kt`, `FinoraComposeUiTest.kt`: `(0, 0, 0)`. `11 @Upsert`, Room `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), Gradle & CI workflow tidak berubah, `0` warisan `PinActivationRelockCoordinator`/`IGNORE_STALE`. |
+| Gradle Compile / Unit / AndroidTest | **BLOCKED / NOT RUN** | Output aktual `sh android/gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:connectedDebugAndroidTest`: `/usr/bin/sh: 1: java: not found` / `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` (`ANDROID_HOME` & `ANDROID_SDK_ROOT` kosong). |
+
+- **SHA-256 Berkas Sumber Utama P1 v1.3 (sebelum pembaruan log ini):**
+  - `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt`: `a744d886e8af8556b0a453b6640bba1e5f077ac7c81c44e0481c51d4e9e23082`
+  - `android/app/src/main/java/com/finora/finance/MainActivity.kt`: `b7df8f7f601d3cfba9dd7505904beec2bfedfe5846693671760ebec0d4f9c347`
+  - `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt`: `615d40d07965319f132112f03e2a867f0bb3a3bcfb65e39a28c2cd39276b4526`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` *(diverifikasi selaras, tidak diubah)*: `cbdb967ef4a52bacbf1c5036805975d6256bbaed7bcb11d66ba86d581d038a63`
+
+## 4. Keputusan Status Gerbang P1 v1.3
+
+- **Status:** **`READY FOR INDEPENDENT SOURCE REVIEW`** *(bukan persetujuan akhir maupun klaim eksekusi Gradle/emulator lokal — menunggu tinjauan independen serta eksekusi CI nyata di GitHub Actions).*
+
+
+---
+
+# FINORA — P1 PRODUCT DECISION — APP PIN DEFERRED
+
+## P1 PRODUCT DECISION — APP PIN DEFERRED
+
+> **Repositori / Branch / Baseline:** `Lynna-wh/FINORA` · `main` · `78ef0f4217c525c9859ba1170c6ad7f90523d4c2`  
+> **Keputusan Produk:** Fitur PIN dalam aplikasi (beserta pembukaan biometrik yang bergantung pada PIN tersebut) **ditangguhkan** untuk rilis FINORA saat ini dan dipindahkan ke **`FUTURE FEATURES — DEFERRED`**. Ini adalah perubahan cakupan produk yang disengaja, bukan upaya perbaikan tambahan atas fitur PIN aktif.
+
+### Batasan Keamanan Rilis Saat Ini
+
+- **Aplikasi FINORA pada rilis ini tidak menyediakan penghalang kunci PIN dalam aplikasi (`in-app PIN barrier`) dan tidak melindungi akses data bila perangkat sudah dalam keadaan terbuka (*already-unlocked device*).**
+- Keamanan akses perangkat bergantung pada **kunci layar sistem operasi Android** milik pengguna, sementara FINORA tetap mempertahankan seluruh perlindungan data dan privasi rilis P0/P1 lainnya:
+  - Blokir tangkapan/rekaman layar (`FLAG_SECURE`) melalui `screenshotPrivacyEnabled` (aktif default, dapat diubah langsung pada `Profil & Keamanan` tanpa dialog konfirmasi PIN).
+  - Penyamaran nominal (`hideAmounts`) pada layar utama maupun widget beranda.
+  - Enkripsi cadangan `.finora` skema v3 (`BackupCryptoManager`: AES-256-GCM + PBKDF2-HMAC-SHA256) serta kompatibilitas baca v2.
+  - Sanitasi formula CSV/XLSX (`CsvExporterImporter`, `XlsxExporter`), arsitektur 100% lokal-first (`0` izin `INTERNET`, tanpa SDK jaringan/analitik/telemetri/iklan).
+  - Keamanan siaran notifikasi internal (`NotificationActionReceiver` `android:exported="false"`, idempotensi token kanonik, dan ketahanan pemulihan JSON).
+
+### 1. Ringkasan Perubahan Sumber & Isolasi Reversibel
+
+Seluruh fitur PIN dan biometrik terkait PIN dikontrol secara terpusat oleh flag **`APP_PIN_FEATURE_ENABLED = false`** (`MainActivity.kt:203`) tanpa menghapus kode inti maupun mengubah skema Room:
+
+1. **`android/app/src/main/java/com/finora/finance/MainActivity.kt` (`2.992` baris):**
+   - Menetapkan `internal const val APP_PIN_FEATURE_ENABLED: Boolean = false` dan parameter default `pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED` pada `PinSecurityController`, `resolveStartupSecurityState`, serta `shouldRelockOnForeground`.
+   - Saat `!pinFeatureEnabled`:
+     - `PinSecurityController` menginisialisasi `_isLocked = MutableStateFlow(false)`, mengabaikan `db.pinEnabled`, `db.biometricEnabled`, dan keberadaan/error `PinSecurityManager` di Keystore secara **non-destruktif** (baris `app_settings` serta hash Keystore lama di penyimpanan tetap utuh tanpa dihapus), sehingga tidak pernah memicu `PIN_CONFIGURED`, `SECURITY_CONFIGURATION_MISMATCH`, maupun `PinLockScreen`.
+     - Seluruh operasi mutasi/kunci (`enablePin`, `disablePin`, `recoverMissingKeystorePin`, `onBiometricAuthenticated`, `lockNow`, `relockOnForegroundIfTimedOut`, plus padanannya di `FinoraViewModel` dan `submitPin`, `verifyPinForSecurityAction`, `setBiometricEnabled`) terisolasi aman dan tidak dapat mengunci pengguna; `updateDisplayPreferenceOptimistically` memaparkan `pinEnabled = false` dan `biometricEnabled = false` pada UI sambil menjaga pengaturan tema, `hideAmounts`, dan `screenshotPrivacyEnabled`.
+     - `FinoraRoot` menjaga `if (APP_PIN_FEATURE_ENABLED && isLocked)` sehingga `PinLockScreen` dan `BiometricAuthenticator.prompt(...)` tidak pernah dirender maupun dipanggil.
+     - `SettingsScreenContent` menyembunyikan tombol aktivasi/kelola/pulihkan PIN (`settings_pin_action_button`), sakelar biometrik (`switch_biometric`), tombol kunci langsung (`settings_lock_now_button`), dialog PIN pengaturan, dan dialog konfirmasi PIN privasi screenshot (`screenshot_privacy_pin_dialog`), serta menampilkan kartu statis non-interaktif `"Keamanan Perangkat"` (`testTag("settings_deferred_pin_notice")`).
+     - Kegagalan baca DB/seed tetap fail-closed ke layar error yang dapat dicoba ulang (`SETTINGS_DATABASE_ERROR` + `FLAG_SECURE = true`) tanpa menampilkan `PinLockScreen`.
+2. **`android/app/src/main/java/com/finora/finance/notification/NotificationActionReceiver.kt` (`336` baris):**
+   - `resolveNotificationPinGuardState` dan `executeNotificationAction` menerima `pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED`; ketika `false`, nilai warisan `pinEnabled = true`, PIN Keystore, dan error pembacaan Keystore tidak menunda eksekusi notifikasi (`ACTION_MARK_SUBSCRIPTION_PAID`, `ACTION_SNOOZE_REMINDER`).
+   - Pemeriksaan kesiapan Room (`storedSettings == null` atau `settingsReadError != null`), idempotensi `NotificationActionStore`, serta jalur `ACTION_RECORD_PAYMENT` tetap aktif. Aksi intent tunda menggunakan akhiran `_PENDING` (bukan `_PIN`).
+3. **`android/app/src/main/java/com/finora/finance/widget/FinoraGlanceWidgets.kt` (`370` baris):**
+   - `buildWidgetSnapshotData` memakai `val mask = settings == null || settings.hideAmounts || (APP_PIN_FEATURE_ENABLED && settings.pinEnabled)` sehingga status warisan `pinEnabled = true` tidak lagi menutupi nominal widget ketika fitur PIN ditangguhkan, sementara `hideAmounts = true` dan ketiadaan pengaturan (`settings == null`) tetap menyamarkan nominal.
+
+### 2. Komponen & Modul yang Dipertahankan Utuh
+
+- **Database & Skema Non-Destruktif (`FinoraDatabase.kt`):** Skema Room `version = 3`, `MIGRATION_1_2`, `MIGRATION_2_3`, `11 @Upsert` DAO, serta kolom `AppSettingsEntity` (`pinEnabled`, `biometricEnabled`, `autoLockTimeoutSec`) dipertahankan penuh.
+- **Implementasi PIN Terisolasi untuk Pengembangan Mendatang (`FUTURE FEATURES — DEFERRED`):**
+  - `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt` (`PinSecurityManager`, `BiometricAuthHelper`, `BackupCryptoManager`)
+  - `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt`
+  - `PinSecurityController` di `MainActivity.kt` (dapat diaktifkan kembali secara terukur pada pengujian kontrak saat `pinFeatureEnabled = true` diteruskan secara eksplisit).
+- **Latar Belakang, Ekspor, dan Seluruh 23 Modul FINORA:** `FinoraWorkers.kt` (`ScheduledBackupWorker` v3, `RecurringAndReminderWorker`, `BudgetAlertWorker`), pencatatan keuangan inti, anggaran, utang, langganan, dana darurat, proyeksi arus kas, ekspor CSV/XLSX/cadangan, konfigurasi Gradle, dan `.github/workflows/android-build.yml` tetap utuh.
+
+### 3. Pembaruan Pengujian & Verifikasi Statis (P1 Deferred PIN)
+
+- **JVM Unit Tests (`android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` — `28 @Test`, total `src/test/` = `39 @Test`):**
+  - Mempertahankan penuh 23 pengujian fondasi P0 (`DefaultSeedData`, `FinancialEngine`, `PlanningEngine`, `NotificationActionStore`, `SharedPreferencesNotificationStorage`, dsb.).
+  - Memperbarui pengujian guard/startup/privasi/notifikasi ke kontrak deferred PIN serta mengganti pengujian konkurensi aktivasi PIN obsolet dengan 5 pengujian `runTest` deterministik:
+    1. `verifyDeferredPin_freshLegacyPinBiometricAndKeystoreNeverLockApp`
+    2. `verifyDeferredPin_legacyStoredRowPreservedNonDestructivelyAndDisplaySettingsWork`
+    3. `verifyDeferredPin_pinMutationsBiometricUnlockAndRelockNeverLockApp`
+    4. `verifyDeferredPin_databaseErrorsUseErrorScreenWithoutPinLockAndRecoverCleanly`
+    5. `verifyDeferredPin_isolatedControllerReversibleContractWorksWhenExplicitlyOptedIn`
+- **Instrumentation / UI Tests (`android/app/src/androidTest/` — `46 @Test`, total suite = `85 @Test`):**
+  - `FinoraComposeUiTest.kt` (`13 @Test`): Mengganti pengujian penguncian/aktivasi PIN obsolet dengan 7 pengujian UI/Room/ViewModel komprehensif untuk skenario deferred PIN (pembukaan normal walau DB menyimpan `pinEnabled=true`, `biometricEnabled=true`, `PinSecurityManager` Keystore aktif, `recreate()`, simulasi process death `ViewModelStore`, foreground resume pasca-timeout, tidak adanya kontrol PIN/biometrik/dialog di Settings, penolakan aman panggilan API PIN/kunci, pengurasan notifikasi `ACTION_MARK_SUBSCRIPTION_PAID`/`ACTION_SNOOZE_REMINDER`/`ACTION_RECORD_PAYMENT` tanpa penghalang PIN, emisi Flow warisan, dan layar error DB yang tetap `FLAG_SECURE` tanpa `PinLockScreen`).
+  - `FinoraWidgetAndNotificationTest.kt` (`7 @Test`): Disesuaikan agar memverifikasi widget dan `NotificationActionReceiver` mengeksekusi normal saat ada flag warisan `pinEnabled=true`/`biometricEnabled=true`/Keystore PIN sambil tetap menghormati `hideAmounts=true`, kesiapan Room (`settings == null`), dan fail-closed `commit()`.
+  - `FinoraPinLockScreenUiTest.kt` (`1 @Test`): Dipertahankan pada composable `PinLockScreen` yang terisolasi.
+
+| Pemeriksaan | Hasil Aktual | Detail Jujur |
+| --- | --- | --- |
+| Inventaris Pengujian | **`85 @Test`** (`39` JVM + `46` AndroidTest) | `0 @Ignore`, `0 Thread.sleep()`, `0 android.*` pada `src/test/`. |
+| Keseimbangan Delimiter & Guard | **PASS** | Seluruh 6 file `.kt` terubah seimbang `(0, 0, 0)`, impor bersih tanpa sisa usang; `11 @Upsert`, Room `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), `.github/workflows/android-build.yml`, dan Gradle tidak diubah. |
+| Build & Eksekusi Gradle / APK | **BLOCKED / NOT RUN (`APK NOT BUILT`)** | Kontainer audit tidak memiliki JDK (`ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.`), Android SDK, maupun emulator/perangkat `adb`. Tidak ada klaim kompilasi atau eksekusi APK lokal. |
+
+- **SHA-256 File Terubah & Referensi Utama (sebelum penulisan log walkthrough ini):**
+  - `android/app/src/main/java/com/finora/finance/MainActivity.kt` *(diubah, `2.992` baris)*: `cacc49451d637324b3de6d35162e98c2c95e5516d19951ddde32da5d6201ca4d`
+  - `android/app/src/main/java/com/finora/finance/notification/NotificationActionReceiver.kt` *(diubah, `336` baris)*: `7f34d4b708c02767bf330e3a4935659784b196a5c36b092abc0fd7bf91941155`
+  - `android/app/src/main/java/com/finora/finance/widget/FinoraGlanceWidgets.kt` *(diubah, `370` baris)*: `940e2e884a2b577a5a06731033a78913e30444075b14d66ee0e00aa8715f4a55`
+  - `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` *(diubah, `1.612` baris)*: `8e74a1ebd0802d3b94b7f16eb112ff589341a74ec0d7f0c12cce879736d39140`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraComposeUiTest.kt` *(diubah, `905` baris)*: `812f5da971988d4819eb80f2525e1ff96dd03ee4252781d7ca485606452d7eb0`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraWidgetAndNotificationTest.kt` *(diubah, `573` baris)*: `9e91b5688784fcdaf5f40069eae2491d064d90c736851a6a34622a216a0b7f3b`
+  - `android/app/src/main/java/com/finora/finance/security/SecurityManagers.kt` *(dipertahankan terisolasi, `276` baris)*: `a744d886e8af8556b0a453b6640bba1e5f077ac7c81c44e0481c51d4e9e23082`
+  - `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt` *(dipertahankan terisolasi, `412` baris)*: `b8c0720ac901dba0099db7d86679bd0ada7469f0cbe64006d0eda7da2788cd52`
+  - `android/app/src/main/java/com/finora/finance/data/local/FinoraDatabase.kt` *(dipertahankan utuh, `425` baris)*: `2cc5f39fcbb8211149d86faff09f66406c7e79c95b5cd93c4e15c2f6f5d0e51f`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraDatabaseTest.kt` *(dipertahankan utuh, `943` baris)*: `e2eb1318291a1c6abf1b79dc8e55b3f5934274ffc072d52c4d2a9cc1b6cc60a1`
+  - `android/app/src/androidTest/java/com/finora/finance/FinoraPinLockScreenUiTest.kt` *(dipertahankan utuh, `84` baris)*: `384c087f310923c75f6b81c66516c7beecfe9667c65ee65bf564c2c65181c2fb`
+  - `.github/workflows/android-build.yml` *(tidak diubah)*: `642c0bfaf2c563b17f639dab4165e1de88e62aa71d84ad93dcf51e42b43e7dad`
+  - `android/gradle/libs.versions.toml` *(tidak diubah)*: `2f89d22c06951745110c7bca75851d81aac380ebca6b7fb1871ef117a04e1197`
+  - `android/app/build.gradle.kts` *(tidak diubah)*: `d533f91e8b423527d5a1be4643283ac44217ff2219ab99569c00ab3e059e7729`
+
+### 4. Status Gerbang
+
+- **Status:** **`READY FOR INDEPENDENT REVIEW — APP PIN DEFERRED`** *(menunggu tinjauan sumber independen dan eksekusi CI nyata pada GitHub Actions; tidak ada commit, push, maupun perubahan cabang Git).*
+
+
+---
+
+## P1 TARGETED SETTINGS FLOW RETRY BOUND CORRECTION
+
+> **Repositori / Branch / Baseline:** `Lynna-wh/FINORA` · `main` · `78ef0f4217c525c9859ba1170c6ad7f90523d4c2`  
+> **Cakupan:** Perbaikan keandalan terarah pada `PinSecurityController.start()` untuk memastikan batas ulang (*retry bound*) aliran pengaturan bersifat benar-benar terbatas dan tidak dapat direset tanpa batas oleh siklus emisi tunggal lalu gagal. **Bukan** perbaikan/pengaktifan ulang fitur PIN — `APP_PIN_FEATURE_ENABLED = false` beserta seluruh perilaku Deferred PIN tetap dipertahankan penuh.
+
+### 1. Akar Masalah
+
+Pada implementasi sebelumnya di `PinSecurityController.start()` (`MainActivity.kt`), operator `.map` langsung menjalankan `flowRetryAttempt = 0` pada setiap item yang dipancarkan upstream `observeSettings()`. Akibatnya, urutan berulang berupa **satu emisi sukses diikuti kegagalan upstream** terus mereset `flowRetryAttempt` ke `0` sebelum pengecekan `flowRetryAttempt >= maxTransientFlowRetries`, sehingga `maxTransientFlowRetries = 3` tidak menjamin penghentian siklus ulang (*unbounded retry loop*).
+
+### 2. Semantik Perbaikan & Kriteria Langganan Sehat (*Healthy Subscription*)
+
+Diperbaiki pada `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`PinSecurityController`, `L228–475`, `L1185–1190`):
+
+1. **Hapus Reset pada `.map`:** Operator `.map` kini murni memetakan `Result.success(stored)` tanpa menyentuh `flowRetryAttempt`.
+2. **Definisi Langganan Sehat & Stabil:** Suatu langganan `observeSettings()` hanya mereset anggaran percobaan ulang (`flowRetryAttempt = 0`) apabila kedua syarat berikut terpenuhi sekaligus:
+   - `processObservedEmission(...)` mengembalikan `true`, artinya emisi telah melewati rekonsiliasi otoritatif Room dan berakhir pada fase sehat non-error (`phase != SETTINGS_DATABASE_ERROR` dan `phase != SECURITY_CONFIGURATION_MISMATCH`), **dan**
+   - Langganan tersebut tetap aktif, terbuka, dan tanpa kesalahan upstream maupun error rekonsiliasi secara berkelanjutan selama **`DEFAULT_HEALTHY_SUBSCRIPTION_STABILITY_MS = 5_000L`** (dikelola melalui `stabilityJob` terisolasi di bawah `attemptStateMutex` dalam `coroutineScope`).
+3. **Batas Ketat `3` Kali Percobaan Ulang Transien Konsekutif:** Jika langganan gagal sebelum mencapai ambang stabilitas sehat `5_000L`, `stabilityJob` dibatalkan segera di dalam `.catch` dan `finally`, `flowRetryAttempt` tetap bertambah (`1 -> 2 -> 3`) dengan jeda `DEFAULT_TRANSIENT_FLOW_RETRY_DELAY_MS = 100L`, dan loop **berhenti** tepat setelah kegagalan ke-4 (`1` langganan awal + `3` percobaan ulang transien = `4` total langganan, `exhaustedRetryLoopCountForTest = 1`).
+4. **Status Error Dapat Dipulihkan & Propagasi Pembatalan:** Kegagalan upstream persisten memposisikan UI ke `StartupSecurityPhase.SETTINGS_DATABASE_ERROR` (dengan `FLAG_SECURE` aktif, `_isLocked = false`, dan tombol `"Coba Lagi"` -> `retrySecurityInitialization()`/`start()` untuk pemulihan manual saat DB sehat). Seluruh `CancellationException` dirambatkan langsung tanpa pernah diubah menjadi error DB maupun memicu percobaan ulang, termasuk pembatalan selama jeda `delay(...)`.
+
+### 3. Berkas Terubah & Inventaris Uji Regresi
+
+- **Berkas Produksi Terubah:**
+  - `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`3.089` baris · SHA-256: `0eb33bd954f3183c34608103b5cb5c4283a9a243d3aa06debbefc1df51e5cf64`)
+- **Berkas Uji Terubah:**
+  - `android/app/src/test/java/com/finora/finance/FoundationP0UnitTest.kt` (`1.950` baris · SHA-256: `6676e152c1a01cccc7e2fab31f87a0b02f0dbce1ba27d594d04f8ab6f4ea028d`) — menambahkan **6 metode uji `runTest` deterministik** (`StandardTestDispatcher`, `advanceTimeBy`, `0 Thread.sleep()`, `0 @Ignore`, `0 android.*`):
+    1. `verifyFlowRetry_singleEmissionThenFailureDoesNotResetRetryBudgetPrematurely`
+    2. `verifyFlowRetry_repeatedEmitThenFailSubscriptionsStopAfterConfiguredMax`
+    3. `verifyFlowRetry_stableHealthySubscriptionResetsBudgetAndAllowsFutureTransientRecovery`
+    4. `verifyFlowRetry_transientFailureFollowedByStableRecoveryPreservesNormalSettingsUpdates`
+    5. `verifyFlowRetry_cancellationDuringRetryDelayAndUpstreamCancellationPropagateCleanly` (mencakup pembatalan di tengah jeda ulang dan propagasi `CancellationException` upstream)
+    6. `verifyFlowRetry_persistentDatabaseFailureStaysRecoverableViaManualRestart`
+- **Total Inventaris Pengujian Suite:** **`91 @Test`** (`45` JVM di `src/test/` [`FinancialEngineTest`: 5, `FoundationP0UnitTest`: 34, `PlanningAndSecurityUnitTest`: 6] + `46` Android Instrumentation di `src/androidTest/` [`FinoraAndroidPerformanceTest`: 1, `FinoraComposeUiTest`: 13, `FinoraDatabaseTest`: 24, `FinoraPinLockScreenUiTest`: 1, `FinoraWidgetAndNotificationTest`: 7]), `0 @Ignore`, `0 Thread.sleep()`.
+
+### 4. Hasil Validasi Nyata & Keterbatasan Lokal
+
+| Pemeriksaan | Status Nyata | Catatan Jujur |
+| --- | --- | --- |
+| Keseimbangan Delimiter & Impor (`MainActivity.kt`, `FoundationP0UnitTest.kt`) | **PASS (Statis)** | `(0, 0, 0)`, `unused_imports = []`, `0 @Ignore`, `0 Thread.sleep()`, `0 android.*` di `src/test/`. |
+| Preservasi Guard & Skema | **PASS (Statis)** | `APP_PIN_FEATURE_ENABLED = false`, `11 @Upsert`, Room `version = 3` (`MIGRATION_1_2`, `MIGRATION_2_3`), `.github/workflows/android-build.yml`, Gradle, serta 23 modul utuh. |
+| `sh android/gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin` | **BLOCKED / NOT RUN (`APK NOT BUILT`)** | Keluaran aktual: `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` Kontainer tidak memiliki JDK/Android SDK/emulator sehingga kompilasi Gradle, eksekusi JVM unit test, Android instrumentation, dan pembuatan APK tidak dapat dijalankan lokal dan menunggu CI GitHub Actions. |
+
+### 5. Status Gerbang
+
+- **Status Akhir:** **`READY FOR INDEPENDENT SOURCE REVIEW`** *(bukan persetujuan otomatis P1; persetujuan akhir tetap memerlukan tinjauan sumber independen dan bukti sukses build GitHub Actions, JVM tests, serta Android instrumentation).*

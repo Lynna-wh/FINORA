@@ -19,10 +19,27 @@ import com.finora.finance.notification.SharedPreferencesNotificationStorage
 import com.finora.finance.notification.StoredNotificationAction
 import com.finora.finance.notification.StoredNotificationStatus
 import com.finora.finance.notification.resolveNotificationPinGuardState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -89,13 +106,16 @@ class FoundationP0UnitTest {
     }
 
     @Test
-    fun verifyAutoLockTimeoutLogicForForegroundRelock() {
+    fun verifyAutoLockTimeoutLogicNeverRelocksWhenAppPinDeferred() {
         val t0 = 1_732_800_000_000L
+        assertFalse(APP_PIN_FEATURE_ENABLED)
+        // With PIN deferred, even legacy pinEnabled=true and elapsed timeout MUST NOT relock
         assertFalse(shouldRelockOnForeground(pinEnabled = false, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 120_000L))
-        assertFalse(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = null, autoLockTimeoutSec = 60, nowMillis = t0 + 120_000L))
-        assertFalse(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 59_000L))
-        assertTrue(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 60_000L))
-        assertTrue(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 0, nowMillis = t0))
+        assertFalse(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 120_000L))
+        assertFalse(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 0, nowMillis = t0))
+        // Pure timeout math remains intact when explicitly opted in for future development
+        assertFalse(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 59_000L, pinFeatureEnabled = true))
+        assertTrue(shouldRelockOnForeground(pinEnabled = true, lastBackgroundedAtMillis = t0, autoLockTimeoutSec = 60, nowMillis = t0 + 60_000L, pinFeatureEnabled = true))
     }
 
     @Test
@@ -166,7 +186,7 @@ class FoundationP0UnitTest {
     }
 
     @Test
-    fun verifyStartupSecurityStateResolvesAllSixStatesFailClosed() {
+    fun verifyStartupSecurityStateDefersPinIgnoresLegacyFlagsAndPreservesDbErrorPrivacy() {
         // 1. LOADING before seed finishes
         val loading = resolveStartupSecurityState(
             seedCompleted = false,
@@ -178,86 +198,92 @@ class FoundationP0UnitTest {
         )
         assertFalse(loading.isLoaded)
         assertEquals(StartupSecurityPhase.LOADING, loading.phase)
+        assertFalse(loading.settings.pinEnabled)
 
-        // 2. Database/seed/keystore errors ALWAYS fail closed
+        // 2. Database/seed errors show SETTINGS_DATABASE_ERROR + screenshot privacy, NEVER PIN lock
         val seedErr = resolveStartupSecurityState(false, "Disk penuh", null, null, false, null)
         assertTrue(seedErr.isLoaded)
         assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, seedErr.phase)
-        assertTrue(seedErr.settings.pinEnabled)
+        assertFalse(seedErr.settings.pinEnabled)
+        assertFalse(seedErr.settings.biometricEnabled)
         assertTrue(seedErr.settings.screenshotPrivacyEnabled)
 
         val dbErr = resolveStartupSecurityState(true, null, null, "SQLite corrupt", false, null)
         assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, dbErr.phase)
-        assertTrue(dbErr.settings.pinEnabled)
+        assertFalse(dbErr.settings.pinEnabled)
 
-        val ksErr = resolveStartupSecurityState(true, null, DefaultSeedData.defaultSettings(), null, false, "Keystore locked")
-        assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, ksErr.phase)
-        assertTrue(ksErr.settings.pinEnabled)
+        // 3. Keystore PIN error when PIN feature is deferred MUST NOT block app startup
+        val ksErr = resolveStartupSecurityState(
+            true, null, DefaultSeedData.defaultSettings().copy(hasCompletedOnboarding = true), null, false, "Keystore locked"
+        )
+        assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, ksErr.phase)
+        assertFalse(ksErr.settings.pinEnabled)
+        assertFalse(ksErr.hasPinConfigured)
 
-        // 3. null settings AFTER seed without Keystore PIN -> fail-closed SETTINGS_DATABASE_ERROR (never silent unlock)
-        val nullAfterSeed = resolveStartupSecurityState(true, null, null, null, false, null)
-        assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, nullAfterSeed.phase)
-        assertTrue(nullAfterSeed.settings.pinEnabled)
-
-        // 4. null settings AFTER seed WITH Keystore PIN -> SECURITY_CONFIGURATION_MISMATCH
+        // 4. null settings AFTER seed -> SETTINGS_DATABASE_ERROR even if Keystore had legacy PIN (never mismatch)
         val nullWithKeystorePin = resolveStartupSecurityState(true, null, null, null, true, null)
-        assertEquals(StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH, nullWithKeystorePin.phase)
-        assertTrue(nullWithKeystorePin.hasPinConfigured)
-        assertTrue(nullWithKeystorePin.settings.pinEnabled)
+        assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, nullWithKeystorePin.phase)
+        assertFalse(nullWithKeystorePin.hasPinConfigured)
+        assertFalse(nullWithKeystorePin.settings.pinEnabled)
 
-        // 5. pinEnabled=true & !hasKeystorePin -> SECURITY_CONFIGURATION_MISMATCH (missing Keystore PIN)
-        val missingKeystore = resolveStartupSecurityState(
-            true, null, AppSettingsEntity(pinEnabled = true), null, false, null
+        // 5. Legacy DB pinEnabled=true & biometricEnabled=true (with or without Keystore PIN) -> unlocked & preserves unrelated settings
+        val legacyWithKeystore = resolveStartupSecurityState(
+            true,
+            null,
+            AppSettingsEntity(
+                pinEnabled = true,
+                biometricEnabled = true,
+                hasCompletedOnboarding = true,
+                hideAmounts = true,
+                themeMode = ThemeMode.LIGHT,
+                screenshotPrivacyEnabled = false
+            ),
+            null,
+            true,
+            null
         )
-        assertEquals(StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH, missingKeystore.phase)
-        assertFalse(missingKeystore.hasPinConfigured)
-        assertTrue(missingKeystore.settings.pinEnabled)
+        assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, legacyWithKeystore.phase)
+        assertFalse(legacyWithKeystore.hasPinConfigured)
+        assertFalse(legacyWithKeystore.settings.pinEnabled)
+        assertFalse(legacyWithKeystore.settings.biometricEnabled)
+        assertTrue(legacyWithKeystore.settings.hideAmounts)
+        assertEquals(ThemeMode.LIGHT, legacyWithKeystore.settings.themeMode)
+        assertFalse(legacyWithKeystore.settings.screenshotPrivacyEnabled)
 
-        // 6. pinEnabled=false & hasKeystorePin=true -> SECURITY_CONFIGURATION_MISMATCH (forces lock)
-        val staleDbFlag = resolveStartupSecurityState(
-            true, null, AppSettingsEntity(pinEnabled = false), null, true, null
+        val legacyWithoutKeystore = resolveStartupSecurityState(
+            true,
+            null,
+            AppSettingsEntity(pinEnabled = true, biometricEnabled = true, hasCompletedOnboarding = false),
+            null,
+            false,
+            null
         )
-        assertEquals(StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH, staleDbFlag.phase)
-        assertTrue(staleDbFlag.hasPinConfigured)
-        assertTrue(staleDbFlag.settings.pinEnabled)
-
-        // 7. Normal PIN_CONFIGURED
-        val pinConfigured = resolveStartupSecurityState(
-            true, null, AppSettingsEntity(pinEnabled = true, hasCompletedOnboarding = true), null, true, null
-        )
-        assertEquals(StartupSecurityPhase.PIN_CONFIGURED, pinConfigured.phase)
-        assertTrue(pinConfigured.hasPinConfigured)
-        assertTrue(pinConfigured.settings.pinEnabled)
-
-        // 8. FRESH_INSTALL_WITHOUT_PIN and SETTINGS_AVAILABLE
-        val fresh = resolveStartupSecurityState(
-            true, null, AppSettingsEntity(pinEnabled = false, hasCompletedOnboarding = false), null, false, null
-        )
-        assertEquals(StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN, fresh.phase)
-        assertFalse(fresh.settings.pinEnabled)
-
-        val normal = resolveStartupSecurityState(
-            true, null, AppSettingsEntity(pinEnabled = false, hasCompletedOnboarding = true), null, false, null
-        )
-        assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, normal.phase)
-        assertFalse(normal.settings.pinEnabled)
+        assertEquals(StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN, legacyWithoutKeystore.phase)
+        assertFalse(legacyWithoutKeystore.hasPinConfigured)
+        assertFalse(legacyWithoutKeystore.settings.pinEnabled)
+        assertFalse(legacyWithoutKeystore.settings.biometricEnabled)
     }
 
     @Test
-    fun verifyScreenshotPrivacyMatrixEnforcesFlagSecureOnLockErrorAndMismatch() {
+    fun verifyScreenshotPrivacyMatrixEnforcesFlagSecureOnLoadingAndDbErrorWithoutPinLock() {
         val loading = SettingsLoadState(isLoaded = false, phase = StartupSecurityPhase.LOADING)
         assertTrue(computeEffectiveScreenshotPrivacy(loading, isLocked = false))
 
         val unlockedPrivacyOff = SettingsLoadState(
             isLoaded = true,
-            phase = StartupSecurityPhase.PIN_CONFIGURED,
-            hasPinConfigured = true,
-            settings = AppSettingsEntity(pinEnabled = true, screenshotPrivacyEnabled = false)
+            phase = StartupSecurityPhase.SETTINGS_AVAILABLE,
+            hasPinConfigured = false,
+            settings = AppSettingsEntity(pinEnabled = false, screenshotPrivacyEnabled = false)
         )
-        // Even if user disabled screenshot privacy, lock screen ALWAYS enforces FLAG_SECURE
-        assertTrue(computeEffectiveScreenshotPrivacy(unlockedPrivacyOff, isLocked = true))
-        // Once unlocked with privacy disabled, FLAG_SECURE may clear
         assertFalse(computeEffectiveScreenshotPrivacy(unlockedPrivacyOff, isLocked = false))
+
+        val unlockedPrivacyOn = SettingsLoadState(
+            isLoaded = true,
+            phase = StartupSecurityPhase.SETTINGS_AVAILABLE,
+            hasPinConfigured = false,
+            settings = AppSettingsEntity(pinEnabled = false, screenshotPrivacyEnabled = true)
+        )
+        assertTrue(computeEffectiveScreenshotPrivacy(unlockedPrivacyOn, isLocked = false))
 
         val errorState = SettingsLoadState(
             isLoaded = true,
@@ -265,13 +291,6 @@ class FoundationP0UnitTest {
             settings = AppSettingsEntity(screenshotPrivacyEnabled = false)
         )
         assertTrue(computeEffectiveScreenshotPrivacy(errorState, isLocked = false))
-
-        val mismatchState = SettingsLoadState(
-            isLoaded = true,
-            phase = StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH,
-            settings = AppSettingsEntity(screenshotPrivacyEnabled = false)
-        )
-        assertTrue(computeEffectiveScreenshotPrivacy(mismatchState, isLocked = false))
     }
 
     @Test
@@ -312,9 +331,9 @@ class FoundationP0UnitTest {
     }
 
     @Test
-    fun verifyNotificationPinGuardFailsClosedOnPinMismatchNullSettingsAndErrors() {
-        // 1. DB pinEnabled = true -> defer
-        assertTrue(
+    fun verifyNotificationPinGuardIgnoresLegacyPinAndEnforcesDbReadiness() {
+        // 1. Legacy DB pinEnabled = true + Keystore PIN -> allowed to execute when PIN is deferred
+        assertFalse(
             resolveNotificationPinGuardState(
                 storedSettings = AppSettingsEntity(pinEnabled = true),
                 settingsReadError = null,
@@ -323,17 +342,17 @@ class FoundationP0UnitTest {
             ).mustDeferOrBlockImmediateExecution
         )
 
-        // 2. DB pinEnabled = false BUT Keystore still has PIN (mismatch) -> defer
-        assertTrue(
+        // 2. Legacy Keystore PIN present or Keystore read error -> ignored when PIN is deferred
+        assertFalse(
             resolveNotificationPinGuardState(
                 storedSettings = AppSettingsEntity(pinEnabled = false),
                 settingsReadError = null,
                 hasKeystorePin = true,
-                keystoreReadError = null
+                keystoreReadError = "Keystore inaccessible"
             ).mustDeferOrBlockImmediateExecution
         )
 
-        // 3. Settings null -> defer/block (NEVER treat null as PIN disabled)
+        // 3. Settings null -> defer/block until DB is initialized
         assertTrue(
             resolveNotificationPinGuardState(
                 storedSettings = null,
@@ -353,17 +372,7 @@ class FoundationP0UnitTest {
             ).mustDeferOrBlockImmediateExecution
         )
 
-        // 5. Keystore check exception -> defer/block
-        assertTrue(
-            resolveNotificationPinGuardState(
-                storedSettings = AppSettingsEntity(pinEnabled = false),
-                settingsReadError = null,
-                hasKeystorePin = false,
-                keystoreReadError = "Keystore inaccessible"
-            ).mustDeferOrBlockImmediateExecution
-        )
-
-        // 6. Clean unlocked state (settings loaded, pinEnabled=false, hasKeystorePin=false, no errors) -> allow immediate execution
+        // 5. Clean settings state -> allow immediate execution
         assertFalse(
             resolveNotificationPinGuardState(
                 storedSettings = AppSettingsEntity(pinEnabled = false),
@@ -1286,67 +1295,656 @@ class FoundationP0UnitTest {
         assertNull(fallback.lastError)
     }
 
+    private class PinSecurityControllerHarness(
+        controllerScope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher,
+        initialSettings: AppSettingsEntity? = DefaultSeedData.defaultSettings().copy(
+            hasCompletedOnboarding = true,
+            pinEnabled = false,
+            biometricEnabled = false
+        ),
+        initialKeystorePin: String? = null,
+        pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED,
+        maxTransientFlowRetries: Int = PinSecurityController.DEFAULT_MAX_TRANSIENT_FLOW_RETRIES,
+        transientRetryDelayMs: Long = PinSecurityController.DEFAULT_TRANSIENT_FLOW_RETRY_DELAY_MS,
+        healthySubscriptionStabilityMs: Long = PinSecurityController.DEFAULT_HEALTHY_SUBSCRIPTION_STABILITY_MS
+    ) {
+        var authoritativeSettings: AppSettingsEntity? = initialSettings
+        var storedKeystorePin: String? = initialKeystorePin
+        val observeFlow = MutableSharedFlow<AppSettingsEntity?>(replay = 1)
+        var observeSettingsProvider: () -> Flow<AppSettingsEntity?> = { observeFlow }
+        val auditLogs = mutableListOf<Triple<String, String, String>>()
+        var onLockedCount = 0
+        var autoEmitOnUpdate: Boolean = true
+        val keystoreWrites = mutableListOf<String>()
+
+        var ensureSeedError: Throwable? = null
+        var readSettingsGate: CompletableDeferred<Unit>? = null
+        var readSettingsError: Throwable? = null
+        var preparePinHook: (suspend (String) -> Unit)? = null
+        var preSetPinHook: (suspend (String) -> Unit)? = null
+        var postSetPinHook: (suspend (String) -> Unit)? = null
+        var updateSettingsHook: (suspend (AppSettingsEntity) -> Unit)? = null
+        var clearPinHook: (suspend () -> Unit)? = null
+        var isKeystorePinConfiguredError: Throwable? = null
+
+        val controller = PinSecurityController(
+            scope = controllerScope,
+            ioDispatcher = ioDispatcher,
+            ensureInitialSeed = {
+                ensureSeedError?.let { throw it }
+                observeFlow.tryEmit(authoritativeSettings)
+            },
+            observeSettings = { observeSettingsProvider() },
+            readAuthoritativeSettings = {
+                readSettingsGate?.await()
+                readSettingsError?.let { throw it }
+                authoritativeSettings
+            },
+            updateSettings = { transform ->
+                val current = authoritativeSettings ?: DefaultSeedData.defaultSettings()
+                updateSettingsHook?.invoke(current)
+                val updated = transform(current)
+                authoritativeSettings = updated
+                if (autoEmitOnUpdate) {
+                    observeFlow.emit(updated)
+                }
+                updated
+            },
+            isKeystorePinConfigured = {
+                isKeystorePinConfiguredError?.let { throw it }
+                storedKeystorePin != null
+            },
+            verifyKeystorePin = { candidate ->
+                storedKeystorePin != null && storedKeystorePin == candidate
+            },
+            setKeystorePin = { newPin ->
+                preSetPinHook?.invoke(newPin)
+                keystoreWrites.add(newPin)
+                storedKeystorePin = newPin
+                postSetPinHook?.invoke(newPin)
+            },
+            clearKeystorePin = {
+                clearPinHook?.invoke()
+                storedKeystorePin = null
+            },
+            prepareKeystorePin = { newPin ->
+                preparePinHook?.invoke(newPin)
+                "prepared:$newPin"
+            },
+            writePreparedKeystorePin = { newPin, prepared ->
+                preSetPinHook?.invoke(newPin)
+                val resolvedPin = (prepared as? String)?.removePrefix("prepared:") ?: newPin
+                keystoreWrites.add(resolvedPin)
+                storedKeystorePin = resolvedPin
+                postSetPinHook?.invoke(newPin)
+            },
+            verifyStoredKeystorePinMatches = { newPin, prepared ->
+                val expectedPin = (prepared as? String)?.removePrefix("prepared:") ?: newPin
+                storedKeystorePin != null && storedKeystorePin == newPin && storedKeystorePin == expectedPin
+            },
+            recordAuditLog = { action, entityId, summary ->
+                auditLogs.add(Triple(action, entityId, summary))
+            },
+            onLockedApplied = {
+                onLockedCount += 1
+            },
+            pinFeatureEnabled = pinFeatureEnabled,
+            maxTransientFlowRetries = maxTransientFlowRetries,
+            transientRetryDelayMs = transientRetryDelayMs,
+            healthySubscriptionStabilityMs = healthySubscriptionStabilityMs
+        )
+
+        suspend fun emitObservedPayload(settings: AppSettingsEntity?) {
+            observeFlow.emit(settings)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun verifyExecuteEnablePinMapsPersistedSettingsAndPropagatesFailuresToUnitResult() = runBlocking {
-        var storedPin: String? = null
-        var persistCalled = 0
-
-        // 1. Success path returns persisted AppSettingsEntity and maps cleanly to Result.success(Unit)
-        val okSettingsRes = executeEnablePin(
-            newPin = "4826",
-            setPin = { pin ->
-                require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
-                storedPin = pin
-            },
-            persistPinEnabled = {
-                persistCalled += 1
-                DefaultSeedData.defaultSettings().copy(pinEnabled = true, themeMode = ThemeMode.LIGHT)
-            }
+    fun verifyDeferredPin_freshLegacyPinBiometricAndKeystoreNeverLockApp() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val legacySettings = DefaultSeedData.defaultSettings().copy(
+            hasCompletedOnboarding = true,
+            pinEnabled = true,
+            biometricEnabled = true,
+            hideAmounts = true,
+            themeMode = ThemeMode.LIGHT,
+            screenshotPrivacyEnabled = false,
+            autoLockTimeoutSec = 10
         )
-        val okUnitRes: Result<Unit> = okSettingsRes.map { Unit }
-        assertTrue(okSettingsRes.isSuccess)
-        assertTrue(okUnitRes.isSuccess)
-        assertEquals(Unit, okUnitRes.getOrThrow())
-        assertEquals("4826", storedPin)
-        assertEquals(1, persistCalled)
-        assertTrue(okSettingsRes.getOrThrow().pinEnabled)
-        assertEquals(ThemeMode.LIGHT, okSettingsRes.getOrThrow().themeMode)
+        val harness = PinSecurityControllerHarness(
+            controllerScope = controllerScope,
+            ioDispatcher = dispatcher,
+            initialSettings = legacySettings,
+            initialKeystorePin = "4826"
+        ).apply {
+            isKeystorePinConfiguredError = IllegalStateException("KEYSTORE_UNAVAILABLE")
+        }
+        try {
+            assertFalse(harness.controller.isLocked.value)
+            harness.controller.start()
+            advanceUntilIdle()
 
-        // 2. PIN validation failure aborts before settings persistence and preserves error in Result<Unit>
-        storedPin = null
-        persistCalled = 0
-        val badPinSettingsRes = executeEnablePin(
-            newPin = "12",
-            setPin = { pin ->
-                require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
-                storedPin = pin
-            },
-            persistPinEnabled = {
-                persistCalled += 1
-                DefaultSeedData.defaultSettings().copy(pinEnabled = true)
-            }
-        )
-        val badPinUnitRes: Result<Unit> = badPinSettingsRes.map { Unit }
-        assertTrue(badPinSettingsRes.isFailure)
-        assertTrue(badPinUnitRes.isFailure)
-        assertEquals("PIN harus 4-8 digit.", badPinUnitRes.exceptionOrNull()?.message)
-        assertNull(storedPin)
-        assertEquals(0, persistCalled)
+            val state = harness.controller.settingsState.value
+            assertTrue(state.isLoaded)
+            assertFalse(harness.controller.isLocked.value)
+            assertEquals(0, harness.onLockedCount)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, state.phase)
+            assertFalse(state.hasPinConfigured)
+            assertFalse(state.settings.pinEnabled)
+            assertFalse(state.settings.biometricEnabled)
+            // Unrelated settings are preserved cleanly
+            assertTrue(state.settings.hideAmounts)
+            assertEquals(ThemeMode.LIGHT, state.settings.themeMode)
+            assertFalse(state.settings.screenshotPrivacyEnabled)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
 
-        // 3. Settings persistence failure is NOT swallowed when mapped to Result<Unit>
-        val dbFailSettingsRes = executeEnablePin(
-            newPin = "4826",
-            setPin = { pin -> storedPin = pin },
-            persistPinEnabled = {
-                persistCalled += 1
-                error("DISK_WRITE_FAILED")
-            }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyDeferredPin_legacyStoredRowPreservedNonDestructivelyAndDisplaySettingsWork() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val legacySettings = DefaultSeedData.defaultSettings().copy(
+            hasCompletedOnboarding = true,
+            pinEnabled = true,
+            biometricEnabled = true,
+            autoLockTimeoutSec = 30
         )
-        val dbFailUnitRes: Result<Unit> = dbFailSettingsRes.map { Unit }
-        assertTrue(dbFailSettingsRes.isFailure)
-        assertTrue(dbFailUnitRes.isFailure)
-        assertEquals("DISK_WRITE_FAILED", dbFailUnitRes.exceptionOrNull()?.message)
-        assertEquals(1, persistCalled)
+        val harness = PinSecurityControllerHarness(
+            controllerScope = controllerScope,
+            ioDispatcher = dispatcher,
+            initialSettings = legacySettings,
+            initialKeystorePin = "2580"
+        )
+        try {
+            harness.controller.start()
+            advanceUntilIdle()
+
+            // Stored Room fields remain preserved untouched (non-destructive deferral)
+            assertTrue(harness.authoritativeSettings!!.pinEnabled)
+            assertTrue(harness.authoritativeSettings!!.biometricEnabled)
+            assertEquals(30, harness.authoritativeSettings!!.autoLockTimeoutSec)
+            assertEquals("2580", harness.storedKeystorePin)
+
+            // Display preferences still update cleanly while keeping exposed PIN/biometric flags false
+            harness.controller.updateDisplayPreferenceOptimistically {
+                it.copy(hideAmounts = true, themeMode = ThemeMode.LIGHT, screenshotPrivacyEnabled = false, biometricEnabled = true)
+            }
+            val uiSettings = harness.controller.settingsState.value.settings
+            assertTrue(uiSettings.hideAmounts)
+            assertEquals(ThemeMode.LIGHT, uiSettings.themeMode)
+            assertFalse(uiSettings.screenshotPrivacyEnabled)
+            assertFalse(uiSettings.pinEnabled)
+            assertFalse(uiSettings.biometricEnabled)
+            assertFalse(harness.controller.isLocked.value)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyDeferredPin_pinMutationsBiometricUnlockAndRelockNeverLockApp() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            harness.controller.start()
+            advanceUntilIdle()
+            assertFalse(harness.controller.isLocked.value)
+
+            assertTrue(harness.controller.enablePin("4826").isFailure)
+            assertFalse(harness.controller.disablePin("4826"))
+            assertTrue(harness.controller.recoverMissingKeystorePin("7391").isFailure)
+            assertTrue(harness.controller.onBiometricAuthenticated().isFailure)
+            assertFalse(harness.controller.lockNow())
+
+            val t0 = 1_732_800_000_000L
+            assertFalse(harness.controller.relockOnForegroundIfTimedOut(t0, nowMillis = t0 + 600_000L))
+            assertEquals(Result.success(true), harness.controller.verifyAndUnlock("0000") {})
+
+            // Subsequent Room emissions containing pinEnabled=true cannot lock
+            harness.emitObservedPayload(harness.authoritativeSettings!!.copy(pinEnabled = true, biometricEnabled = true))
+            advanceUntilIdle()
+
+            assertFalse(harness.controller.isLocked.value)
+            assertEquals(0, harness.onLockedCount)
+            assertTrue(harness.keystoreWrites.isEmpty())
+            assertNull(harness.storedKeystorePin)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyDeferredPin_databaseErrorsUseErrorScreenWithoutPinLockAndRecoverCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+
+        // 1. Seed error keeps SETTINGS_DATABASE_ERROR + FLAG_SECURE without PIN lock barrier
+        val hSeedErr = PinSecurityControllerHarness(controllerScope, dispatcher).apply {
+            ensureSeedError = IllegalStateException("SEED_DB_CORRUPT")
+        }
+        try {
+            hSeedErr.controller.start()
+            advanceUntilIdle()
+            val state = hSeedErr.controller.settingsState.value
+            assertFalse(hSeedErr.controller.isLocked.value)
+            assertEquals(0, hSeedErr.onLockedCount)
+            assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, state.phase)
+            assertTrue(state.settings.screenshotPrivacyEnabled)
+            assertFalse(state.settings.pinEnabled)
+            assertEquals("SEED_DB_CORRUPT", state.errorMessage)
+        } finally {
+            hSeedErr.controller.stop()
+        }
+
+        // 2. Transient Flow failure enters SETTINGS_DATABASE_ERROR without PIN lockout and recovers unlocked
+        val hRecover = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            val triggerTransient = CompletableDeferred<Unit>()
+            hRecover.observeSettingsProvider = {
+                attempts += 1
+                if (attempts == 1) {
+                    flow {
+                        emit(hRecover.authoritativeSettings)
+                        triggerTransient.await()
+                        throw IllegalStateException("TRANSIENT_SQLITE_BUSY")
+                    }
+                } else {
+                    flow { emitAll(hRecover.observeFlow) }
+                }
+            }
+            hRecover.controller.start()
+            advanceUntilIdle()
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, hRecover.controller.settingsState.value.phase)
+            assertFalse(hRecover.controller.isLocked.value)
+
+            hRecover.readSettingsError = IllegalStateException("TEMP_READ_ERR")
+            triggerTransient.complete(Unit)
+            runCurrent()
+            assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, hRecover.controller.settingsState.value.phase)
+            assertFalse(hRecover.controller.isLocked.value)
+
+            hRecover.readSettingsError = null
+            advanceUntilIdle()
+            assertTrue(attempts >= 2)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, hRecover.controller.settingsState.value.phase)
+            assertFalse(hRecover.controller.isLocked.value)
+            assertEquals(0, hRecover.onLockedCount)
+        } finally {
+            hRecover.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyDeferredPin_isolatedControllerReversibleContractWorksWhenExplicitlyOptedIn() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(
+            controllerScope = controllerScope,
+            ioDispatcher = dispatcher,
+            pinFeatureEnabled = true
+        )
+        try {
+            harness.controller.start()
+            advanceUntilIdle()
+            assertFalse(harness.controller.isLocked.value)
+            assertTrue(harness.controller.enablePin("4826").isSuccess)
+            advanceUntilIdle()
+            assertEquals(StartupSecurityPhase.PIN_CONFIGURED, harness.controller.settingsState.value.phase)
+            assertEquals("4826", harness.storedKeystorePin)
+            assertTrue(harness.controller.lockNow())
+            assertTrue(harness.controller.isLocked.value)
+            assertEquals(Result.success(true), harness.controller.verifyAndUnlock("4826") {})
+            assertFalse(harness.controller.isLocked.value)
+            assertTrue(harness.controller.disablePin("4826"))
+            assertNull(harness.storedKeystorePin)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_singleEmissionThenFailureDoesNotResetRetryBudgetPrematurely() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            harness.observeSettingsProvider = {
+                attempts += 1
+                if (attempts == 1) {
+                    flow {
+                        emit(harness.authoritativeSettings)
+                        delay(200L)
+                        throw IllegalStateException("SINGLE_EMIT_THEN_FAIL")
+                    }
+                } else {
+                    flow { emitAll(harness.observeFlow) }
+                }
+            }
+
+            harness.controller.start()
+            runCurrent()
+            assertEquals(1, attempts)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+
+            // Fails after 200ms (< 5_000ms stability window): retry budget MUST NOT have reset
+            advanceTimeBy(200L)
+            runCurrent()
+            assertEquals(1, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+            assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, harness.controller.settingsState.value.phase)
+            assertFalse(harness.controller.isLocked.value)
+
+            // Retry fires after 100ms delay -> attempt 2 recovers; budget resets only after 5_000ms stability
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(2, attempts)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+            assertEquals(1, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+
+            advanceTimeBy(4_999L)
+            runCurrent()
+            assertEquals(1, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(0, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(1, harness.controller.retryBudgetResetCountForTest)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_repeatedEmitThenFailSubscriptionsStopAfterConfiguredMax() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            harness.observeSettingsProvider = {
+                attempts += 1
+                val attemptNo = attempts
+                flow {
+                    emit(harness.authoritativeSettings)
+                    delay(100L)
+                    throw IllegalStateException("EMIT_THEN_FAIL_$attemptNo")
+                }
+            }
+
+            harness.controller.start()
+            advanceUntilIdle()
+
+            // 1 initial attempt + 3 retries = 4 total subscriptions; never loops indefinitely
+            assertEquals(4, attempts)
+            assertEquals(4, harness.controller.totalFlowSubscriptionsForTest)
+            assertEquals(3, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(1, harness.controller.exhaustedRetryLoopCountForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+
+            // Advancing virtual time further does not schedule more retries
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(4, attempts)
+            assertEquals(4, harness.controller.totalFlowSubscriptionsForTest)
+
+            val errorState = harness.controller.settingsState.value
+            assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, errorState.phase)
+            assertTrue(errorState.settings.screenshotPrivacyEnabled)
+            assertFalse(errorState.settings.pinEnabled)
+            assertFalse(harness.controller.isLocked.value)
+            assertTrue(errorState.errorMessage.orEmpty().contains("EMIT_THEN_FAIL_4"))
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_stableHealthySubscriptionResetsBudgetAndAllowsFutureTransientRecovery() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            val phaseTwoTransientTrigger = CompletableDeferred<Unit>()
+            harness.observeSettingsProvider = {
+                attempts += 1
+                when (attempts) {
+                    1, 2 -> flow {
+                        emit(harness.authoritativeSettings)
+                        delay(50L)
+                        throw IllegalStateException("BURST_1_FAIL_$attempts")
+                    }
+                    3 -> flow {
+                        emit(harness.authoritativeSettings)
+                        phaseTwoTransientTrigger.await()
+                        throw IllegalStateException("LATE_TRANSIENT_FAIL")
+                    }
+                    4, 5 -> flow {
+                        emit(harness.authoritativeSettings)
+                        delay(50L)
+                        throw IllegalStateException("BURST_2_FAIL_$attempts")
+                    }
+                    else -> flow { emitAll(harness.observeFlow) }
+                }
+            }
+
+            harness.controller.start()
+            // Reach attempt 3 after 2 initial emit-then-fail attempts (2 * (50ms + 100ms) = 300ms)
+            advanceTimeBy(300L)
+            runCurrent()
+            assertEquals(3, attempts)
+            assertEquals(2, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+
+            // Just before 5_000ms healthy window finishes -> budget is still 2
+            advanceTimeBy(4_999L)
+            runCurrent()
+            assertEquals(2, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harness.controller.retryBudgetResetCountForTest)
+
+            // At 5_000ms continuous healthy stability -> retry budget resets to 0
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(0, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(1, harness.controller.retryBudgetResetCountForTest)
+
+            // Trigger 3 consecutive failures later; because budget reset cleanly, all 3 recover on attempt 6
+            phaseTwoTransientTrigger.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(6, attempts)
+            assertEquals(0, harness.controller.exhaustedRetryLoopCountForTest)
+            assertEquals(0, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(2, harness.controller.retryBudgetResetCountForTest)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+            assertFalse(harness.controller.isLocked.value)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_transientFailureFollowedByStableRecoveryPreservesNormalSettingsUpdates() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            harness.observeSettingsProvider = {
+                attempts += 1
+                if (attempts <= 2) {
+                    flow {
+                        emit(harness.authoritativeSettings)
+                        throw IllegalStateException("TRANSIENT_$attempts")
+                    }
+                } else {
+                    flow { emitAll(harness.observeFlow) }
+                }
+            }
+
+            harness.controller.start()
+            advanceUntilIdle()
+            assertEquals(3, attempts)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+            assertEquals(0, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(1, harness.controller.retryBudgetResetCountForTest)
+
+            // Normal settings updates on recovered subscription work immediately without PIN lockouts
+            harness.authoritativeSettings = harness.authoritativeSettings!!.copy(
+                hideAmounts = true,
+                themeMode = ThemeMode.LIGHT,
+                screenshotPrivacyEnabled = false,
+                pinEnabled = true,
+                biometricEnabled = true
+            )
+            harness.emitObservedPayload(harness.authoritativeSettings)
+            advanceUntilIdle()
+
+            val ui = harness.controller.settingsState.value.settings
+            assertTrue(ui.hideAmounts)
+            assertEquals(ThemeMode.LIGHT, ui.themeMode)
+            assertFalse(ui.screenshotPrivacyEnabled)
+            assertFalse(ui.pinEnabled)
+            assertFalse(ui.biometricEnabled)
+            assertFalse(harness.controller.isLocked.value)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_cancellationDuringRetryDelayAndUpstreamCancellationPropagateCleanly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+
+        // 1. Cancelling controller mid-retry-delay stops resubscription immediately
+        val harnessDelay = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            harnessDelay.observeSettingsProvider = {
+                attempts += 1
+                flow {
+                    emit(harnessDelay.authoritativeSettings)
+                    throw IllegalStateException("TRANSIENT_FOR_CANCEL")
+                }
+            }
+            harnessDelay.controller.start()
+            runCurrent()
+            assertEquals(1, attempts)
+            assertEquals(1, harnessDelay.controller.currentFlowRetryAttemptForTest)
+
+            // Advance 50ms into the 100ms retry delay, then stop()
+            advanceTimeBy(50L)
+            runCurrent()
+            harnessDelay.controller.stop()
+            advanceUntilIdle()
+            assertEquals(1, attempts)
+            assertEquals(1, harnessDelay.controller.totalFlowSubscriptionsForTest)
+            assertEquals(0, harnessDelay.controller.exhaustedRetryLoopCountForTest)
+        } finally {
+            harnessDelay.controller.stop()
+        }
+
+        // 2. Upstream CancellationException is propagated directly, NOT converted to DB error or retried
+        val harnessCancel = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var attempts = 0
+            harnessCancel.observeSettingsProvider = {
+                attempts += 1
+                flow {
+                    emit(harnessCancel.authoritativeSettings)
+                    throw CancellationException("UPSTREAM_CANCELLED")
+                }
+            }
+            harnessCancel.controller.start()
+            advanceUntilIdle()
+            assertEquals(1, attempts)
+            assertEquals(0, harnessCancel.controller.currentFlowRetryAttemptForTest)
+            assertEquals(0, harnessCancel.controller.exhaustedRetryLoopCountForTest)
+            assertNotEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, harnessCancel.controller.settingsState.value.phase)
+            assertFalse(harnessCancel.controller.isLocked.value)
+        } finally {
+            harnessCancel.controller.stop()
+            controllerScope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifyFlowRetry_persistentDatabaseFailureStaysRecoverableViaManualRestart() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val harness = PinSecurityControllerHarness(controllerScope, dispatcher)
+        try {
+            var persistentFailureActive = true
+            var attempts = 0
+            harness.readSettingsError = IllegalStateException("DISK_IO_ERROR")
+            harness.observeSettingsProvider = {
+                attempts += 1
+                if (persistentFailureActive) {
+                    flow {
+                        throw IllegalStateException("FLOW_DB_UNAVAILABLE_$attempts")
+                    }
+                } else {
+                    flow { emitAll(harness.observeFlow) }
+                }
+            }
+
+            harness.controller.start()
+            advanceUntilIdle()
+
+            assertEquals(4, attempts)
+            assertEquals(1, harness.controller.exhaustedRetryLoopCountForTest)
+            val errState = harness.controller.settingsState.value
+            assertEquals(StartupSecurityPhase.SETTINGS_DATABASE_ERROR, errState.phase)
+            assertTrue(errState.settings.screenshotPrivacyEnabled)
+            assertFalse(errState.settings.pinEnabled)
+            assertFalse(harness.controller.isLocked.value)
+
+            // Once DB recovers, manual restart (retrySecurityInitialization) restores normal operation cleanly
+            persistentFailureActive = false
+            harness.readSettingsError = null
+            harness.controller.start()
+            advanceUntilIdle()
+
+            assertEquals(5, attempts)
+            assertEquals(0, harness.controller.currentFlowRetryAttemptForTest)
+            assertEquals(1, harness.controller.retryBudgetResetCountForTest)
+            assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, harness.controller.settingsState.value.phase)
+            assertFalse(harness.controller.isLocked.value)
+        } finally {
+            harness.controller.stop()
+            controllerScope.cancel()
+        }
     }
 }
-

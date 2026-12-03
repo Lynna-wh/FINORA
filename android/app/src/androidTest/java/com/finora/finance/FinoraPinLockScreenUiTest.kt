@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.finora.finance.core.designsystem.FinoraTheme
@@ -45,7 +46,7 @@ class FinoraPinLockScreenUiTest {
             }
         }
 
-        composeRule.onNodeWithTag("pin_recovery_button").performClick()
+        composeRule.onNodeWithTag("pin_recovery_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("pin_recovery_confirm_checkbox").performClick()
         composeRule.onNodeWithTag("pin_recovery_input").performTextInput("7391")
         composeRule.onNodeWithTag("pin_recovery_confirm_input").performTextInput("7391")

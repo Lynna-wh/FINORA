@@ -17,7 +17,7 @@ interface FinoraDao {
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
     suspend fun getAccountById(id: String): AccountEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAccount(account: AccountEntity)
 
     @Query("UPDATE accounts SET cachedBalance = :balance, updatedAt = :updatedAt WHERE id = :accountId")
@@ -97,13 +97,13 @@ interface FinoraDao {
     @Query("SELECT * FROM budgets")
     suspend fun getAllBudgets(): List<BudgetEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertBudget(budget: BudgetEntity)
 
     @Query("SELECT * FROM savings_goals")
     fun observeSavingsGoals(): Flow<List<SavingsGoalEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSavingsGoal(goal: SavingsGoalEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -115,7 +115,7 @@ interface FinoraDao {
     @Query("SELECT * FROM debts")
     suspend fun getAllDebts(): List<DebtEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertDebt(debt: DebtEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -124,7 +124,7 @@ interface FinoraDao {
     @Query("SELECT * FROM recurring_transactions WHERE isActive = 1")
     suspend fun getActiveRecurring(): List<RecurringTransactionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertRecurring(rec: RecurringTransactionEntity)
 
     @Query("SELECT * FROM reminders ORDER BY dueDateMillis ASC")
@@ -133,7 +133,7 @@ interface FinoraDao {
     @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
     suspend fun getReminderById(id: String): ReminderEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertReminder(reminder: ReminderEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -154,7 +154,7 @@ interface FinoraDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSettingsIfAbsent(settings: AppSettingsEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun saveSettings(settings: AppSettingsEntity)
 
     // v1.1 Subscription, Calendar, Emergency Fund & Net Worth DAO methods
@@ -167,7 +167,7 @@ interface FinoraDao {
     @Query("SELECT * FROM subscriptions WHERE id = :id LIMIT 1")
     suspend fun getSubscriptionById(id: String): SubscriptionBillEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSubscription(sub: SubscriptionBillEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -179,7 +179,7 @@ interface FinoraDao {
     @Query("SELECT * FROM calendar_custom_events ORDER BY dateMillis ASC")
     fun observeCalendarCustomEvents(): Flow<List<CalendarCustomEventEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertCalendarCustomEvent(event: CalendarCustomEventEntity)
 
     @Query("SELECT * FROM emergency_fund_config WHERE id = 'singleton' LIMIT 1")
@@ -188,7 +188,7 @@ interface FinoraDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEmergencyFundConfigIfAbsent(config: EmergencyFundConfigEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun saveEmergencyFundConfig(config: EmergencyFundConfigEntity)
 
     @Query("SELECT * FROM net_worth_snapshots ORDER BY timestamp ASC")
@@ -197,7 +197,7 @@ interface FinoraDao {
     @Query("SELECT * FROM net_worth_snapshots")
     suspend fun getAllNetWorthSnapshots(): List<NetWorthSnapshotEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertNetWorthSnapshot(snapshot: NetWorthSnapshotEntity)
 
     @Query("UPDATE net_worth_snapshots SET isStale = 1 WHERE timestamp >= :sinceMillis")

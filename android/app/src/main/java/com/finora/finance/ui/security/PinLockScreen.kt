@@ -308,7 +308,10 @@ fun PinLockScreen(
             onDismissRequest = { if (!recoveryBusy) showRecoveryDialog = false },
             title = { Text("Pemulihan Kunci Keystore") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         "Data keuangan di Room dan cadangan terenkripsi tetap dipertahankan. Tetapkan PIN baru (4–8 digit) untuk memulihkan akses secara aman.",
                         style = MaterialTheme.typography.bodyMedium

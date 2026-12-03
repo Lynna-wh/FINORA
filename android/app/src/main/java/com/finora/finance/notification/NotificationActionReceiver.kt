@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.finora.finance.APP_PIN_FEATURE_ENABLED
 import com.finora.finance.FinoraApp
 import com.finora.finance.MainActivity
 import com.finora.finance.data.local.AppSettingsEntity
@@ -34,15 +35,17 @@ internal data class NotificationExecutionResult(
 )
 
 /**
- * Fail-closed security guard resolver for notification actions.
- * Immediate execution is allowed ONLY when storedSettings is present, no DB/Keystore errors
- * occurred, storedSettings.pinEnabled == false, and Keystore has no configured PIN.
+ * Security guard resolver for notification actions.
+ * While [pinFeatureEnabled] is false (in-app PIN deferred), immediate execution requires only
+ * readable persisted settings (non-null, no DB read error); legacy `pinEnabled` / Keystore PIN
+ * flags are ignored so users are never blocked by deferred PIN state.
  */
 internal fun resolveNotificationPinGuardState(
     storedSettings: AppSettingsEntity?,
     settingsReadError: String?,
     hasKeystorePin: Boolean,
-    keystoreReadError: String?
+    keystoreReadError: String?,
+    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
 ): NotificationSecurityGuardState {
     if (settingsReadError != null) {
         return NotificationSecurityGuardState(
@@ -50,16 +53,22 @@ internal fun resolveNotificationPinGuardState(
             reason = settingsReadError
         )
     }
-    if (keystoreReadError != null) {
-        return NotificationSecurityGuardState(
-            mustDeferOrBlockImmediateExecution = true,
-            reason = keystoreReadError
-        )
-    }
     if (storedSettings == null) {
         return NotificationSecurityGuardState(
             mustDeferOrBlockImmediateExecution = true,
             reason = "Pengaturan database belum tersedia."
+        )
+    }
+    if (!pinFeatureEnabled) {
+        return NotificationSecurityGuardState(
+            mustDeferOrBlockImmediateExecution = false,
+            reason = null
+        )
+    }
+    if (keystoreReadError != null) {
+        return NotificationSecurityGuardState(
+            mustDeferOrBlockImmediateExecution = true,
+            reason = keystoreReadError
         )
     }
     if (storedSettings.pinEnabled || hasKeystorePin) {
@@ -144,10 +153,11 @@ internal suspend fun executeNotificationAction(
     pinEnabled: Boolean,
     action: String,
     targetKind: String,
-    targetId: String
+    targetId: String,
+    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
 ): NotificationActionOutcome = executeNotificationActionWithGuard(
     repo = repo,
-    guardState = NotificationSecurityGuardState(mustDeferOrBlockImmediateExecution = pinEnabled),
+    guardState = NotificationSecurityGuardState(mustDeferOrBlockImmediateExecution = pinFeatureEnabled && pinEnabled),
     action = action,
     targetKind = targetKind,
     targetId = targetId,
@@ -191,7 +201,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         val settingsResult = runCatching { app.settingsReader() }
-        val keystoreResult = runCatching { app.pinConfiguredChecker(app) }
+        val keystoreResult = if (APP_PIN_FEATURE_ENABLED) {
+            runCatching { app.pinConfiguredChecker(app) }
+        } else {
+            Result.success(false)
+        }
         val guardState = resolveNotificationPinGuardState(
             storedSettings = settingsResult.getOrNull(),
             settingsReadError = if (settingsResult.isFailure) {
@@ -234,7 +248,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 this.action = if (action == ACTION_RECORD_PAYMENT) {
                     "com.finora.finance.NOTIF_ACTION_${targetKind}_${targetId}_TX"
                 } else {
-                    "com.finora.finance.NOTIF_ACTION_${action}_${targetKind}_${targetId}_PIN"
+                    val suffix = if (APP_PIN_FEATURE_ENABLED) "PIN" else "PENDING"
+                    "com.finora.finance.NOTIF_ACTION_${action}_${targetKind}_${targetId}_$suffix"
                 }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, navTarget)

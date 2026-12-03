@@ -20,6 +20,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import com.finora.finance.APP_PIN_FEATURE_ENABLED
 import com.finora.finance.FinoraApp
 import com.finora.finance.MainActivity
 import com.finora.finance.data.local.FinoraDao
@@ -59,14 +60,15 @@ internal data class WidgetSnapshotData(
 /**
  * Pure Room-backed snapshot builder for widgets A-E.
  * Uses current Asia/Jakarta calendar month, category budget scope when configured,
- * refund deductions, and privacy masking when hideAmounts or pinEnabled is true.
+ * refund deductions, and privacy masking when settings are unavailable, hideAmounts is true,
+ * or (when enabled in future builds) pinEnabled is true.
  */
 internal suspend fun buildWidgetSnapshotData(
     dao: FinoraDao,
     nowMillis: Long = System.currentTimeMillis()
 ): WidgetSnapshotData {
     val settings = dao.getSettings()
-    val mask = settings == null || settings.hideAmounts || settings.pinEnabled
+    val mask = settings == null || settings.hideAmounts || (APP_PIN_FEATURE_ENABLED && settings.pinEnabled)
     val accounts = dao.getAllAccounts()
     val debts = dao.getAllDebts()
     val entries = dao.getAllLedgerEntries()

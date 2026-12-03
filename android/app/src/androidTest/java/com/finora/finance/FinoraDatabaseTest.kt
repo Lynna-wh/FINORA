@@ -855,4 +855,89 @@ class FinoraDatabaseTest {
         assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
         assertTrue(db.verifyDatabaseIntegrity())
     }
+
+    @Test
+    fun testUpsertAccountPreservesTransactionsAndOpeningBalanceWithoutForeignKeyConflict() = runBlocking {
+        val acc = repo.createAccount("BCA Utama", AccountType.BANK, 1_000_000L, allowOverdraft = false)
+        val now = System.currentTimeMillis()
+        repo.recordTransaction(
+            TransactionEntity(
+                id = "tx-upsert-acc",
+                type = TransactionType.EXPENSE,
+                status = TransactionStatus.POSTED,
+                amount = 150_000L,
+                accountId = acc.id,
+                categoryId = "cat-exp-food",
+                description = "Makan Siang",
+                dateMillis = now,
+                postingKey = "pk-upsert-acc",
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        val refreshed = db.dao().getAccountById(acc.id)!!
+        assertEquals(850_000L, refreshed.cachedBalance)
+
+        // @Upsert must perform UPDATE rather than SQLite INSERT OR REPLACE (DELETE + INSERT),
+        // preserving child transactions and ledger rows without ForeignKey.RESTRICT violation.
+        db.dao().upsertAccount(refreshed.copy(isActive = false, updatedAt = now + 100L))
+        db.dao().upsertAccount(db.dao().getAccountById(acc.id)!!.copy(isArchived = true, updatedAt = now + 200L))
+
+        val updated = db.dao().getAccountById(acc.id)!!
+        assertFalse(updated.isActive)
+        assertTrue(updated.isArchived)
+        assertEquals(850_000L, updated.cachedBalance)
+        assertNotNull(db.dao().getTransactionById("tx-upsert-acc"))
+        assertEquals(850_000L, repo.computeAccountBalanceSql(acc.id))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
+    }
+
+    @Test
+    fun testUpsertSubscriptionPreservesPriceHistoryAndPaymentsInsteadOfCascadeDeleting() = runBlocking {
+        val acc = repo.createAccount("Mandiri Tagihan", AccountType.BANK, 3_000_000L)
+        val now = 1_732_800_000_000L
+        val sub = repo.createSubscriptionBill(
+            SubscriptionBillEntity(
+                id = "sub-upsert-fk",
+                name = "Internet Fiber",
+                kind = SubscriptionKind.UTILITY,
+                amount = 400_000L,
+                cycle = SubscriptionCycle.MONTHLY,
+                accountId = acc.id,
+                nextDueMillis = now,
+                createdAt = now,
+                updatedAt = now
+            )
+        )
+
+        // updateSubscriptionAmount inserts SubscriptionPriceHistoryEntity then calls upsertSubscription(...)
+        repo.updateSubscriptionAmount(sub.id, 450_000L, "Kenaikan paket")
+        // markSubscriptionPaid inserts SubscriptionPaymentEntity then calls upsertSubscription(...)
+        repo.markSubscriptionPaid(sub.id, fromNotificationAction = false)
+        // A second update/upsert on the subscription must also keep both child history and payment rows intact
+        repo.updateSubscriptionAmount(sub.id, 475_000L, "Penyesuaian tahunan")
+
+        val priceHistoryCount = db.openHelper.readableDatabase.query(
+            "SELECT COUNT(*) FROM subscription_price_history WHERE subscriptionId = ?",
+            arrayOf(sub.id)
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            cursor.getInt(0)
+        }
+        val paymentCount = db.openHelper.readableDatabase.query(
+            "SELECT COUNT(*) FROM subscription_payments WHERE subscriptionId = ?",
+            arrayOf(sub.id)
+        ).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            cursor.getInt(0)
+        }
+
+        assertEquals(2, priceHistoryCount)
+        assertEquals(1, paymentCount)
+        assertEquals(2_550_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
+    }
 }

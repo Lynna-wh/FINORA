@@ -59,16 +59,44 @@ class PinSecurityManager(context: Context) : PinManagerContract {
         )
     }
 
-    override fun setPin(pin: String) {
+    internal data class PreparedPinMaterial(
+        val hashBase64: String,
+        val saltBase64: String
+    )
+
+    internal fun preparePinMaterial(pin: String): PreparedPinMaterial {
         require(pin.length in 4..8 && pin.all { it.isDigit() }) { "PIN harus 4-8 digit." }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hash = pbkdf2(pin.toCharArray(), salt)
+        return PreparedPinMaterial(
+            hashBase64 = Base64.getEncoder().encodeToString(hash),
+            saltBase64 = Base64.getEncoder().encodeToString(salt)
+        )
+    }
+
+    internal fun commitPreparedPinMaterial(material: PreparedPinMaterial) {
         prefs.edit()
-            .putString(KEY_HASH, Base64.getEncoder().encodeToString(hash))
-            .putString(KEY_SALT, Base64.getEncoder().encodeToString(salt))
+            .putString(KEY_HASH, material.hashBase64)
+            .putString(KEY_SALT, material.saltBase64)
             .putInt(KEY_FAILED, 0)
             .putLong(KEY_LOCKED_UNTIL, 0L)
             .apply()
+    }
+
+    internal fun matchesPreparedPinMaterial(material: PreparedPinMaterial): Boolean {
+        val storedHash = prefs.getString(KEY_HASH, null) ?: return false
+        val storedSalt = prefs.getString(KEY_SALT, null) ?: return false
+        return MessageDigest.isEqual(
+            storedHash.toByteArray(Charsets.UTF_8),
+            material.hashBase64.toByteArray(Charsets.UTF_8)
+        ) && MessageDigest.isEqual(
+            storedSalt.toByteArray(Charsets.UTF_8),
+            material.saltBase64.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    override fun setPin(pin: String) {
+        commitPreparedPinMaterial(preparePinMaterial(pin))
     }
 
     override fun verifyPin(candidate: String, nowMillis: Long): Boolean {
