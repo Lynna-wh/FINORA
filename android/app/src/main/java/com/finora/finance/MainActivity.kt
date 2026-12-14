@@ -2363,7 +2363,7 @@ fun FinoraRoot(
                 Icon(
                     imageVector = Icons.Rounded.Shield,
                     contentDescription = null,
-                    tint = FinoraTokens.ExpenseCoral,
+                    tint = FinoraTheme.colors.error,
                     modifier = Modifier.size(48.dp)
                 )
                 Spacer(Modifier.height(16.dp))
@@ -2478,7 +2478,7 @@ fun FinoraRoot(
                         item(key = "home_notif_persistence_error") {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = FinoraTokens.WarningAmber.copy(alpha = 0.16f),
+                                color = FinoraTheme.colors.warning.copy(alpha = 0.16f),
                                 modifier = Modifier.testTag("notification_persistence_error_banner")
                             ) {
                                 Row(
@@ -2505,7 +2505,7 @@ fun FinoraRoot(
                         item(key = "home_pending_notif_retry") {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = FinoraTokens.ExpenseCoral.copy(alpha = 0.14f),
+                                color = FinoraTheme.colors.error.copy(alpha = 0.14f),
                                 modifier = Modifier.testTag("pending_notification_retry_banner")
                             ) {
                                 Column(
@@ -2593,7 +2593,7 @@ fun FinoraRoot(
                         item(key = "tx_quick_banner") {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = FinoraTokens.VioletAccent.copy(alpha = 0.14f)
+                                color = FinoraTheme.colors.secondary.copy(alpha = 0.14f)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -2616,7 +2616,7 @@ fun FinoraRoot(
                         item(key = "tx_notification_context_banner") {
                             Surface(
                                 shape = MaterialTheme.shapes.medium,
-                                color = FinoraTokens.IncomeEmerald.copy(alpha = 0.14f),
+                                color = FinoraTheme.colors.income.copy(alpha = 0.14f),
                                 modifier = Modifier.testTag("tx_notification_context_banner")
                             ) {
                                 Row(
@@ -2769,8 +2769,8 @@ private fun SettingsScreenContent(
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                             colors = if (selected) {
                                 ButtonDefaults.outlinedButtonColors(
-                                    containerColor = FinoraTokens.VioletAccent.copy(alpha = 0.18f),
-                                    contentColor = FinoraTokens.VioletAccent
+                                    containerColor = FinoraTheme.colors.secondary.copy(alpha = 0.18f),
+                                    contentColor = FinoraTheme.colors.secondary
                                 )
                             } else ButtonDefaults.outlinedButtonColors()
                         ) {
@@ -2964,7 +2964,7 @@ private fun SettingsScreenContent(
                         modifier = Modifier.testTag("settings_set_pin_input")
                     )
                     if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTokens.ExpenseCoral, style = MaterialTheme.typography.labelMedium)
+                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             },
@@ -3011,7 +3011,7 @@ private fun SettingsScreenContent(
                         modifier = Modifier.testTag("settings_disable_pin_input")
                     )
                     if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTokens.ExpenseCoral, style = MaterialTheme.typography.labelMedium)
+                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             },
@@ -3058,7 +3058,7 @@ private fun SettingsScreenContent(
                         modifier = Modifier.testTag("screenshot_privacy_pin_input")
                     )
                     if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTokens.ExpenseCoral, style = MaterialTheme.typography.labelMedium)
+                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             },

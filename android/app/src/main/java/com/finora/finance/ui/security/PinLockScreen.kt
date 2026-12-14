@@ -22,7 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.finora.finance.core.designsystem.FinoraTokens
+import com.finora.finance.core.designsystem.FinoraTheme
 
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -84,13 +84,13 @@ fun PinLockScreen(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(FinoraTokens.VioletAccent.copy(alpha = 0.16f)),
+                    .background(FinoraTheme.colors.secondary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = "Terkunci",
-                    tint = FinoraTokens.VioletAccent,
+                    tint = FinoraTheme.colors.secondary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -123,12 +123,12 @@ fun PinLockScreen(
                             .size(14.dp)
                             .clip(CircleShape)
                             .background(
-                                if (filled) FinoraTokens.VioletAccent
+                                if (filled) FinoraTheme.colors.secondary
                                 else MaterialTheme.colorScheme.surfaceVariant
                             )
                             .border(
                                 1.dp,
-                                if (filled) FinoraTokens.VioletAccent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                if (filled) FinoraTheme.colors.secondary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                                 CircleShape
                             )
                     )
@@ -140,7 +140,7 @@ fun PinLockScreen(
                 Text(
                     text = "PIN tidak ditemukan di Keystore perangkat. Gunakan biometrik atau pulihkan kunci dengan mengatur PIN baru.",
                     style = MaterialTheme.typography.labelMedium,
-                    color = FinoraTokens.WarningAmber,
+                    color = FinoraTheme.colors.warning,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("pin_mismatch_notice")
                 )
@@ -151,7 +151,7 @@ fun PinLockScreen(
                 Text(
                     text = "Terlalu banyak percobaan salah. Tunggu $lockoutRemainingSec detik.",
                     style = MaterialTheme.typography.labelMedium,
-                    color = FinoraTokens.ExpenseCoral,
+                    color = FinoraTheme.colors.error,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("pin_error_text")
                 )
@@ -160,7 +160,7 @@ fun PinLockScreen(
                 Text(
                     text = errorMessage,
                     style = MaterialTheme.typography.labelMedium,
-                    color = FinoraTokens.ExpenseCoral,
+                    color = FinoraTheme.colors.error,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("pin_error_text")
                 )
@@ -253,8 +253,8 @@ fun PinLockScreen(
                     .testTag("pin_submit_button"),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = FinoraTokens.VioletAccent,
-                    contentColor = Color.White
+                    containerColor = FinoraTheme.colors.primary,
+                    contentColor = FinoraTheme.colors.onPrimary
                 )
             ) {
                 Text(if (isVerifying) "Memverifikasi..." else "Buka Kunci", fontWeight = FontWeight.SemiBold)
@@ -351,7 +351,7 @@ fun PinLockScreen(
                     if (!recoveryError.isNullOrBlank()) {
                         Text(
                             text = recoveryError!!,
-                            color = FinoraTokens.ExpenseCoral,
+                            color = FinoraTheme.colors.error,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.testTag("pin_recovery_error")
                         )

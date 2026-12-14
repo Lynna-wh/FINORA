@@ -1999,3 +1999,66 @@ Diperbaiki pada `android/app/src/main/java/com/finora/finance/MainActivity.kt` (
 ### 5. Status Gerbang
 
 - **Status Akhir:** **`READY FOR INDEPENDENT SOURCE REVIEW`** *(bukan persetujuan otomatis P1; persetujuan akhir tetap memerlukan tinjauan sumber independen dan bukti sukses build GitHub Actions, JVM tests, serta Android instrumentation).*
+
+---
+
+## STAGE 1 — PROJECT ORIENTATION, AUDIT, ANDROID FOUNDATION & DESIGN SYSTEM COMPLETION
+
+> **Tanggal & Waktu Verifikasi:** `2026-12-14 23:36:25 CST` (`Asia/Jakarta` +08/+07 runtime host Windows 11 amd64)  
+> **Repositori / Cabang / Baseline HEAD:** `https://github.com/Lynna-wh/FINORA.git` · `main` · `a2bd4ab9f0b3dc7fb46a13935696a3170e8683a6`  
+> **Cakupan Tahap 1:** Orientasi dokumentasi & repositori, audit lingkungan Android lokal, verifikasi fondasi Android native (`com.finora.finance`), verifikasi fondasi Compose Material 3 Earthy Luxury Finance design system, serta eksekusi build APK debug & JVM unit tests. **Tidak memulai Tahap 2 / P1 exit / implementasi modul P2 / commit / push.**
+
+### 1. Baseline Repositori & Lingkungan Android Terverifikasi
+
+- **Root Repositori:** `D:\Ghost Project\AI STUDIO\FINORA` | **Android Gradle Root:** `D:\Ghost Project\AI STUDIO\FINORA\android` (`settings.gradle.kts`: `FINORA`, `:app`).
+- **Identitas & Konfigurasi Gradle:** `namespace = "com.finora.finance"`, `applicationId = "com.finora.finance"`, `minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`, `versionCode = 2`, `versionName = "1.1.0"`, Java/Kotlin target `17`, AGP `8.7.2`, Kotlin `2.0.21`, KSP `2.0.21-1.0.27`, Compose BOM `2024.11.00`, Room `2.6.1`, Glance `1.1.1`.
+- **Gradle Wrapper:** Gradle `8.9` (`gradle-wrapper.jar` SHA-256: `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17`).
+- **JDK & OS Lokal:** `JAVA_HOME = C:\Program Files\BellSoft\LibericaJDK-21\`, OpenJDK `21.0.3` (BellSoft `21.0.3+12-LTS`), Windows 11 `10.0` `amd64`.
+- **Android SDK Lokal (`C:\Users\riski\AppData\Local\Android\Sdk`, ditautkan via `android/local.properties` yang di-gitignore):**
+  - `platforms;android-34` (rev 3) & `platforms;android-35` (rev 2)
+  - `build-tools;34.0.0` *(catatan: `build-tools;35.0.0` tidak terpasang lokal, namun `aapt2` pada `34.0.0` tersedia dan build `assembleDebug` berhasil)*
+  - `platform-tools` `37.0.3` (`adb.exe`), `cmdline-tools;latest`
+  - **Emulator / Perangkat:** Tidak ada AVD lokal (`.android/avd` kosong) dan `adb devices -l` mengembalikan 0 perangkat terpasang.
+- **Konflik Dokumentasi Dicatat (Non-Destruktif):** Pack dokumentasi baru berada terpisah di `C:\Users\riski\Downloads\FINORA_Hermes_Documentation_Pack\`; dokumentasi lama + prototipe web (`src/`, `tests/`) di root repo dipertahankan utuh sesuai kontrol perubahan.
+
+### 2. Verifikasi Fondasi Design System (Earthy Luxury Finance)
+
+- **Anchor Warna Terkonfirmasi:** `NoirDeVigne = #111A19`, `EmeraldGreen = #284139`, `Wasabi = #809076`. `Creased Khaki` tetap berstatus `TBD` (hex tidak dikarang).
+- **Token & Komponen (`core/designsystem/Theme.kt` & `Components.kt`):**
+  - `FinoraSemanticColors` (`LocalFinoraColors` / `FinoraTheme.colors`) untuk mode gelap & terang (`background`, `surface`, `surfaceVariant`, `onBackground`, `onSurface`, `onSurfaceVariant`, `primary`, `onPrimary`, `secondary`, `onSecondary`, `outline`, `success`, `onSuccess`, `warning`, `onWarning`, `error`, `onError`, `income`, `expense`, `transfer`, `disabled`).
+  - `FinoraTypography` lengkap + `tnum` pada `displaySmall` & helper `tabularNumeric()`, `FinoraSpacing` (ritme 4dp), `FinoraShapes`, serta komponen `FinoraCard`, `FinoraPrimaryButton`, `FinoraSecondaryButton`, `FinoraTextButton`, `FinoraTextField`, `FinoraAmountField`, `FinoraTopBar`, `FinoraStatusBadge`, `FinoraLoadingState`, `FinoraEmptyState`, `FinoraErrorState`, `FinanceSummaryCard`, `BalanceCard`, `BudgetGauge`, `FloatingBottomNavigation` (target sentuh minimum `48.dp`, `Icons.AutoMirrored.Rounded.ReceiptLong` bebas deprecation warning).
+  - Seluruh referensi `FinoraTokens.VioletAccent`/`ExpenseCoral`/`WarningAmber`/`IncomeEmerald` di `MainActivity.kt` & `PinLockScreen.kt` telah diselaraskan ke `FinoraTheme.colors`. `APP_PIN_FEATURE_ENABLED` tetap `false`.
+  - **Gap Tersisa (di luar cakupan modifikasi Tahap 1):** `FinoraGlanceWidgets.kt` (M22) masih memakai konstanta warna privat navy/violet lama (`0xFF0F172A`, `0xFF1E293B`, `0xFF7C5CFF`).
+
+### 3. Bukti Build, Unit Test, Kompilasi Instrumentation & APK
+
+- **Perintah dijalankan di `D:\Ghost Project\AI STUDIO\FINORA\android`:**
+  1. `.\gradlew.bat --version --no-daemon` -> **PASS** (Gradle `8.9`, JVM `21.0.3`, Windows 11 amd64)
+  2. `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain` -> **BUILD SUCCESSFUL** (`1m 1s`, `12 executed, 43 up-to-date`, `0` compile errors, `0` Kotlin deprecation warnings pada file terubah).
+- **Hasil JVM Unit Tests (`:app:testDebugUnitTest`) — `48/48` LULUS (`0` gagal, `0` dilewati, `0` error):**
+  - `com.finora.finance.DesignSystemTokenTest`: `3/3` lulus (`0.087s`)
+  - `com.finora.finance.FinancialEngineTest`: `5/5` lulus (`0.185s`)
+  - `com.finora.finance.FoundationP0UnitTest`: `34/34` lulus (`0.427s`)
+  - `com.finora.finance.PlanningAndSecurityUnitTest`: `6/6` lulus (`0.234s`)
+- **Hasil Kompilasi Instrumentation (`:app:compileDebugAndroidTestKotlin`):** **PASS** (seluruh `46 @Test` pada 5 berkas `src/androidTest/` terkompilasi bersih). **Eksekusi runtime `connectedDebugAndroidTest`: NOT RUN** karena tidak ada emulator/perangkat Android lokal.
+- **Verifikasi Artefak Debug APK:**
+  - Path: `android/app/build/outputs/apk/debug/app-debug.apk`
+  - Size: `22,230,253` bytes
+  - SHA-256: `0a984193632f4ae8963f73fbc65f4518f7b5f52fbc56309658eb502a6611c206`
+  - Metadata `aapt2 dump badging`: `package: name='com.finora.finance'`, `versionCode='2'`, `versionName='1.1.0'`, `sdkVersion:'26'`, `targetSdkVersion:'35'`, `compileSdkVersion:'35'`, `application-label:'FINORA'`, tanpa `android.permission.INTERNET` (`ACCESS_NETWORK_STATE` berasal dari transitive dependency `work-runtime-ktx`).
+
+### 4. Status Berkas & SHA-256
+
+- **Perubahan lokal yang sudah ada sebelum lanjutan Tahap 1 (dipertahankan utuh):**
+  - `android/app/src/main/java/com/finora/finance/core/designsystem/Theme.kt` (`67265bbf075ae8bd7d44a8c58a41896c739d3703599b108b8607a0ad4931fcf1`)
+  - `android/app/src/main/java/com/finora/finance/core/designsystem/Components.kt` (`50957fde06aae1b2511524529c3e6ca0584f11d74a7c06855972021b32ca016b`)
+  - `android/app/src/main/java/com/finora/finance/MainActivity.kt` (`893464a0ace9739d64f0e3f1c2609b951e948959a6fd55096d593cbfd12aee09`)
+  - `android/app/src/main/java/com/finora/finance/ui/security/PinLockScreen.kt` (`4ac787a255355684b58fd29f7ad24cfeeb5d0b4ea375db3f3f2a35eb7b5e2d90`)
+  - `android/app/src/test/java/com/finora/finance/DesignSystemTokenTest.kt` (untracked · `05ad9190d165ff4958dd5417dda662f2cc41acecd599731985d40e2e94ed2ca0`)
+  - `android/app/schemas/com.finora.finance.data.local.FinoraDatabase/3.json` (untracked · `c37c34fc1d5c906c1450bfd72337a705d738254ec155d8ef81b706bf768a4aa1`)
+  - `android/local.properties` (gitignored)
+- **Perubahan pada lanjutan Tahap 1 ini:** Hanya penambahan append-only pada `FINORA_WALKTHROUGH.md` (tidak ada perubahan kode sumber, tidak ada commit/push/sync).
+
+### 5. Status Tahap 1
+
+- **Status:** **`STAGE 1 COMPLETE`** *(orientasi, audit repositori & lingkungan, verifikasi fondasi Android + Earthy Luxury design system, build `app-debug.apk`, `48/48` JVM unit tests, dan kompilasi `androidTest` terverifikasi; eksekusi instrumentation runtime ditunda sesuai keterbatasan emulator/perangkat lokal untuk gerbang P1/Tahap berikutnya).* Menunggu persetujuan pengguna sebelum memulai Tahap 2.
