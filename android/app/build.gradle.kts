@@ -87,6 +87,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // Same XmlPullParser implementation Android ships, so the XLSX import pipeline can be
+    // exercised end-to-end on the JVM. Test scope only; the APK is unaffected.
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.room.testing)

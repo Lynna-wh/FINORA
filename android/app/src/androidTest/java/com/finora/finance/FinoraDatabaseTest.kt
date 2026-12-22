@@ -7,14 +7,29 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.finora.finance.data.local.AttachmentEntity
+import com.finora.finance.data.local.BudgetEntity
+import com.finora.finance.data.local.BudgetPeriodEntity
 import com.finora.finance.data.local.FinoraDatabase
+import com.finora.finance.data.local.RecurringTransactionEntity
 import com.finora.finance.data.local.SubscriptionBillEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.data.repository.FinoraRepository
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.model.*
+import com.finora.finance.export.TabularImportEngine
 import com.finora.finance.export.XlsxExporter
 import com.finora.finance.export.XlsxImporter
+import com.finora.finance.worker.BackupDestinationSink
+import com.finora.finance.worker.FinoraWorkScheduler
+import com.finora.finance.worker.RecurringAndReminderWorker
+import com.finora.finance.worker.ScheduledBackupWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -26,6 +41,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @RunWith(AndroidJUnit4::class)
 class FinoraDatabaseTest {
@@ -939,5 +957,185 @@ class FinoraDatabaseTest {
         assertEquals(2_550_000L, db.dao().getAccountById(acc.id)!!.cachedBalance)
         assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
         assertTrue(db.verifyDatabaseIntegrity())
+    }
+
+    @Test
+    fun testDebtSeparationRecurringIdempotencyImportRollbackAndBackupRestoreRecovery() = runBlocking {
+        val now = 1_732_800_000_000L
+        val bca = repo.createAccount("BCA Utama", AccountType.BANK, 2_000_000L)
+        val archived = repo.createAccount("Lama", AccountType.CASH, 100_000L)
+        repo.setAccountArchived(archived.id, true)
+
+        // Archived account rejects transactions
+        val archivedAttempt = runCatching {
+            repo.recordTransaction(
+                TransactionEntity("tx-arch", TransactionType.EXPENSE, TransactionStatus.POSTED, 10_000L, accountId = archived.id, description = "Test", dateMillis = now, postingKey = "arch1", createdAt = now, updatedAt = now)
+            )
+        }
+        assertTrue(archivedAttempt.isFailure)
+
+        // Debt borrow + repayment separates principal from interest
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Bank X", 1_000_000L, bca.id, annualInterestRateBps = 1200L, dateMillis = now)
+        repo.recordDebtPayment(debt.id, principalPayment = 400_000L, interestPayment = 25_000L, dateMillis = now + 1000L)
+        val updatedDebt = db.dao().getDebtById(debt.id)!!
+        assertEquals(400_000L, updatedDebt.paidPrincipalAmount)
+        assertEquals(25_000L, updatedDebt.interestPaidOrReceived)
+        assertFalse(updatedDebt.isSettled)
+        assertEquals(2_575_000L, db.dao().getAccountById(bca.id)!!.cachedBalance)
+
+        // Recurring execution is idempotent for the same period
+        val rec = repo.saveRecurringTransaction(
+            RecurringTransactionEntity("rec-1", "Internet", TransactionType.EXPENSE, 200_000L, bca.id, categoryId = "cat-exp-bills", frequency = RecurrenceFrequency.MONTHLY, nextRunMillis = now - 1000L, createdAt = now - 1000L)
+        )
+        val firstRun = repo.processDueRecurringTransactions(now)
+        val secondRun = repo.processDueRecurringTransactions(now)
+        assertEquals(1, firstRun.processedCount)
+        assertEquals(0, secondRun.processedCount)
+        assertTrue(db.dao().getRecurringById(rec.id)!!.nextRunMillis > now)
+
+        // Import commit exceeding overdraft rolls back atomically
+        val hugeDraft = ImportedTransactionDraft(1, now, TransactionType.EXPENSE, "Terlalu Besar", 99_000_000L, "cat-exp-other", "", "sig-huge", false)
+        val rollbackImport = runCatching { repo.commitImportedTransactions(listOf(hugeDraft), bca.id) }
+        assertTrue(rollbackImport.isFailure)
+        assertEquals(2_375_000L, db.dao().getAccountById(bca.id)!!.cachedBalance)
+
+        // Backup export -> failed tampered restore preserves existing DB -> valid restore restores cleanly
+        val exported = repo.exportBackupEnvelope("Pass123!")
+        val badRestore = repo.restoreBackupEnvelope(exported.envelopeJson.replace("FINORA_BACKUP", "CORRUPT"), "Pass123!", confirmReplaceExisting = true)
+        assertTrue(badRestore.isFailure)
+        assertEquals(2_375_000L, db.dao().getAccountById(bca.id)!!.cachedBalance)
+
+        val unconfirmed = repo.restoreBackupEnvelope(exported.envelopeJson, "Pass123!", confirmReplaceExisting = false)
+        assertTrue(unconfirmed.isFailure)
+
+        val okRestore = repo.restoreBackupEnvelope(exported.envelopeJson, "Pass123!", confirmReplaceExisting = true)
+        assertTrue(okRestore.isSuccess)
+        assertEquals(2_375_000L, db.dao().getAccountById(bca.id)!!.cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(db.verifyDatabaseIntegrity())
+    }
+
+    @Test
+    fun testScheduledBackupWorkerLifecycleFailureRetryAndCancellation() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+
+        // 1. Unique work scheduling & repeated scheduling deduplication
+        FinoraWorkScheduler.scheduleRecurringWorker(context)
+        FinoraWorkScheduler.schedulePeriodicBackup(context, "content://com.android.externalstorage.documents/tree/primary%3AFinora")
+        FinoraWorkScheduler.schedulePeriodicBackup(context, "content://com.android.externalstorage.documents/tree/primary%3AFinora")
+        val backupInfos = WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWork(FinoraWorkScheduler.WORK_NAME_SCHEDULED_BACKUP)
+            .get()
+        assertEquals(1, backupInfos.size)
+        assertEquals(WorkInfo.State.ENQUEUED, backupInfos[0].state)
+
+        // 2. Constructible through standard TestListenableWorkerBuilder (no custom constructor crash)
+        repo.createAccount("Mandiri", AccountType.BANK, 500_000L)
+        repo.updateSettings {
+            it.copy(
+                scheduledBackupEnabled = true,
+                scheduledBackupTreeUri = "content://com.android.externalstorage.documents/tree/primary%3AFinora"
+            )
+        }
+
+        val worker = TestListenableWorkerBuilder<ScheduledBackupWorker>(context).build().apply {
+            databaseOverride = db
+        }
+
+        // 2a. Permission revoked -> Result.failure() + PERMISSION_REVOKED metadata
+        val revokedSink = object : BackupDestinationSink {
+            override fun hasWritePermission(treeUriString: String) = false
+            override fun writeBackupBytes(treeUriString: String, fileName: String, payloadBytes: ByteArray) =
+                Result.failure<Long>(SecurityException("No permission"))
+        }
+        assertEquals(ListenableWorker.Result.failure(), worker.executeBackup(db, revokedSink, 0))
+        assertEquals("PERMISSION_REVOKED", db.dao().getAllBackupMetadata().first().status)
+
+        // 2b. Output stream / write failure -> Result.retry() when attempt < MAX, Result.failure() at limit, metadata FAILED (NOT SUCCESS)
+        val failingSink = object : BackupDestinationSink {
+            override fun hasWritePermission(treeUriString: String) = true
+            override fun writeBackupBytes(treeUriString: String, fileName: String, payloadBytes: ByteArray) =
+                Result.failure<Long>(IOException("OutputStream unavailable"))
+        }
+        assertEquals(ListenableWorker.Result.retry(), worker.executeBackup(db, failingSink, 0))
+        assertEquals("FAILED", db.dao().getAllBackupMetadata().first().status)
+        assertEquals(ListenableWorker.Result.failure(), worker.executeBackup(db, failingSink, ScheduledBackupWorker.MAX_BACKUP_RETRY_ATTEMPTS))
+
+        // 2c. Successful backup -> non-empty write verified -> metadata SUCCESS
+        var capturedBytes = 0
+        val okSink = object : BackupDestinationSink {
+            override fun hasWritePermission(treeUriString: String) = true
+            override fun writeBackupBytes(treeUriString: String, fileName: String, payloadBytes: ByteArray): Result<Long> {
+                capturedBytes = payloadBytes.size
+                return Result.success(payloadBytes.size.toLong())
+            }
+        }
+        assertEquals(ListenableWorker.Result.success(), worker.executeBackup(db, okSink, 0))
+        assertTrue(capturedBytes > 0)
+        assertEquals("SUCCESS", db.dao().getAllBackupMetadata().first().status)
+
+        // 2d. CancellationException during write propagates cleanly
+        val cancelSink = object : BackupDestinationSink {
+            override fun hasWritePermission(treeUriString: String) = true
+            override fun writeBackupBytes(treeUriString: String, fileName: String, payloadBytes: ByteArray): Result<Long> {
+                throw CancellationException("Cancelled mid-write")
+            }
+        }
+        val cancelled = runCatching { worker.executeBackup(db, cancelSink, 0) }
+        assertTrue(cancelled.exceptionOrNull() is CancellationException)
+
+        // 3. RecurringAndReminderWorker constructed via standard builder executes cleanly
+        val recWorker = TestListenableWorkerBuilder<RecurringAndReminderWorker>(context).build().apply {
+            databaseOverride = db
+        }
+        assertEquals(ListenableWorker.Result.success(), recWorker.doWork())
+    }
+
+    @Test
+    fun testXlsxResourceBoundsAndBackupEntityCompletenessWithAttachmentsAndDemoFilter() = runBlocking {
+        val now = 1_732_800_000_000L
+        // 1. Invalid ZIP, excessive ZIP entries, malformed XML rejected cleanly
+        val badZip = ByteArrayInputStream("not-a-zip".toByteArray())
+        assertTrue(runCatching { XlsxImporter.parseWorkbook(badZip) }.isFailure)
+
+        val tooManyEntriesOut = ByteArrayOutputStream()
+        ZipOutputStream(tooManyEntriesOut).use { zip ->
+            repeat(XlsxImporter.MAX_ZIP_ENTRIES + 2) { i ->
+                zip.putNextEntry(ZipEntry("entry_$i.txt"))
+                zip.write("x".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        assertTrue(runCatching { XlsxImporter.parseWorkbook(ByteArrayInputStream(tooManyEntriesOut.toByteArray())) }.isFailure)
+
+        val malformedXmlOut = ByteArrayOutputStream()
+        ZipOutputStream(malformedXmlOut).use { zip ->
+            zip.putNextEntry(ZipEntry("xl/workbook.xml"))
+            zip.write("<workbook/>".toByteArray())
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+            zip.write("<worksheet><row><unclosed>".toByteArray())
+            zip.closeEntry()
+        }
+        assertTrue(runCatching { XlsxImporter.parseWorkbook(ByteArrayInputStream(malformedXmlOut.toByteArray())) }.isFailure)
+
+        // 2. Demo BudgetPeriod exclusion & AttachmentEntity + AuditLogEntity round-trip
+        val bca = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val demoBudget = BudgetEntity("b-demo", "Demo Budget", null, BudgetPeriodType.MONTHLY, 500_000L, isDemo = true, createdAt = now, updatedAt = now)
+        db.dao().upsertBudget(demoBudget)
+        db.dao().upsertBudgetPeriod(BudgetPeriodEntity("bp-demo", "b-demo", "2026-11", 500_000L, 0L, now))
+
+        val realTx = repo.recordTransaction(
+            TransactionEntity("tx-att", TransactionType.EXPENSE, TransactionStatus.POSTED, 50_000L, accountId = bca.id, description = "Struk", dateMillis = now, postingKey = "att1", createdAt = now, updatedAt = now)
+        )
+        db.dao().insertAttachments(listOf(AttachmentEntity("att-1", realTx.id, "nota.pdf", "application/pdf", 2048L, "content://doc/1", now)))
+
+        val exported = repo.exportBackupEnvelope("BackupPass#1")
+        val restored = repo.restoreBackupEnvelope(exported.envelopeJson, "BackupPass#1", confirmReplaceExisting = true)
+        assertTrue(restored.isSuccess)
+        assertEquals(1, db.dao().getAllAttachments().size)
+        assertEquals(0, db.dao().getAllBudgetPeriods().size)
+        assertTrue(db.dao().getAllAuditLogs().any { it.action == "BACKUP_RESTORE" })
     }
 }

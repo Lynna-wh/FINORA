@@ -175,3 +175,138 @@ data class DebtPayoffPlanResult(
     val monthsSaved: Int,
     val payoffOrder: List<DebtPayoffOrderItem>
 )
+
+@Serializable
+data class BudgetEvaluation(
+    val budgetId: String,
+    val name: String,
+    val categoryId: String?,
+    val periodType: BudgetPeriodType,
+    val periodKey: String,
+    val limitAmount: Long,
+    val spentAmount: Long,
+    val remainingAmount: Long,
+    val utilizationBps: Long,
+    val triggeredThresholds: List<Int>,
+    val isExceeded: Boolean
+)
+
+@Serializable
+data class MonthlyTrendPoint(
+    val monthKey: String,
+    val totalIncome: Long,
+    val grossExpense: Long,
+    val totalRefunds: Long,
+    val netExpense: Long,
+    val netCashFlow: Long
+)
+
+enum class CalendarEventSource {
+    TRANSACTION,
+    SUBSCRIPTION,
+    RECURRING,
+    DEBT_DUE,
+    REMINDER,
+    CUSTOM
+}
+
+@Serializable
+data class CalendarEventItem(
+    val id: String,
+    val source: CalendarEventSource,
+    val title: String,
+    val dateMillis: Long,
+    val dayKey: String,
+    val amount: Long?,
+    val isInflow: Boolean,
+    val isCompleted: Boolean,
+    val relatedEntityId: String? = null
+)
+
+@Serializable
+data class NetWorthHistoryPoint(
+    val periodKey: String,
+    val timestamp: Long,
+    val totalAssets: Long,
+    val totalLiabilities: Long,
+    val netWorth: Long,
+    val kind: String,
+    val isStale: Boolean
+)
+
+@Serializable
+data class GlobalSearchResults(
+    val query: String,
+    val transactionIds: List<String>,
+    val accountIds: List<String>,
+    val categoryIds: List<String>,
+    val budgetIds: List<String>,
+    val savingsGoalIds: List<String>,
+    val debtIds: List<String>,
+    val subscriptionIds: List<String>
+) {
+    val totalMatches: Int
+        get() = transactionIds.size + accountIds.size + categoryIds.size +
+            budgetIds.size + savingsGoalIds.size + debtIds.size + subscriptionIds.size
+}
+
+@Serializable
+data class ImportColumnMapping(
+    val dateColumn: Int,
+    val typeColumn: Int,
+    val descriptionColumn: Int,
+    val amountColumn: Int,
+    val categoryColumn: Int? = null,
+    val notesColumn: Int? = null,
+    val hasHeaderRow: Boolean = true
+)
+
+@Serializable
+data class ImportedTransactionDraft(
+    val rowNumber: Int,
+    val dateMillis: Long,
+    val type: TransactionType,
+    val description: String,
+    val amount: Long,
+    val categoryId: String?,
+    val notes: String,
+    val dedupSignature: String,
+    val isDuplicate: Boolean = false
+)
+
+@Serializable
+data class ImportRowError(
+    val rowNumber: Int,
+    val reason: String,
+    val rawSummary: String
+)
+
+@Serializable
+data class ImportPreviewResult(
+    val validRows: List<ImportedTransactionDraft>,
+    val duplicateRows: List<ImportedTransactionDraft>,
+    val errorRows: List<ImportRowError>
+)
+
+@Serializable
+data class RecurringProcessingResult(
+    val processedCount: Int,
+    val skippedIdempotentCount: Int,
+    val failedIds: List<String>
+)
+
+@Serializable
+data class BackupExportResult(
+    val envelopeJson: String,
+    val checksumSha256: String,
+    val recordCount: Int,
+    val encrypted: Boolean
+)
+
+@Serializable
+data class BackupRestoreResult(
+    val schemaVersion: Int,
+    val accountsRestored: Int,
+    val transactionsRestored: Int,
+    val subscriptionsRestored: Int
+)

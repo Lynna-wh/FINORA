@@ -1,6 +1,12 @@
 # Arsitektur Keamanan & Privasi FINORA (v1.1)
 
-## 1. Perlindungan PIN, Widget, & Autentikasi
+> **Catatan Kebijakan Rilis Saat Ini (`SECURITY_PRIVACY.md` — Menggantikan Status PIN Aktif):**
+> **App-level PIN & pembukaan kunci Biometrik yang bergantung pada PIN berstatus DEFERRED (`APP_PIN_FEATURE_ENABLED = false`).**
+> Startup, resume, navigasi, process recreation, widget Glance, dan aksi notifikasi **tidak** memblokir atau meminta PIN dalam aplikasi; nilai legacy PIN/biometrik diabaikan secara aman dan non-destruktif tanpa menghapus data pengguna.
+> Perlindungan independen tetap **AKTIF**: `FLAG_SECURE`, `hideAmounts`, enkripsi cadangan terautentikasi (`BackupCryptoManager` AES-256-GCM + SHA-256), `NotificationActionStore`, `NotificationActionReceiver` (`exported="false"` + `FLAG_IMMUTABLE`), validasi SAF/impor, dan arsitektur offline-first tanpa izin `INTERNET`.
+> Bagian di bawah ini tetap dipertahankan sebagai catatan historis desain P0.
+
+## 1. Perlindungan PIN, Widget, & Autentikasi *(Catatan Historis P0 — PIN Ditangguhkan)*
 
 - **Tanpa PIN Teks Polos**: PIN di-hash menggunakan `PBKDF2-HMAC-SHA256` (100.000 iterasi) dengan salt acak 16-byte per pengguna.
 - **Batas Percobaan & Cooldown**: Setelah 5 kali kegagalan verifikasi PIN, aplikasi memberlakukan jeda kunci bertingkat (`30 detik`, `60 detik`, dst. hingga `300 detik`).

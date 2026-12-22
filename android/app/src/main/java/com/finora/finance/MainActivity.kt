@@ -44,13 +44,22 @@ import androidx.navigation.compose.rememberNavController
 import androidx.room.Room
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.AppSettingsEntity
+import com.finora.finance.data.local.CalendarCustomEventEntity
 import com.finora.finance.data.local.DefaultSeedData
 import com.finora.finance.data.local.FinoraDatabase
+import com.finora.finance.data.local.FinoraOperationalPrefs
+import com.finora.finance.data.local.FinoraPreferencesStore
+import com.finora.finance.data.local.RecurringTransactionEntity
+import com.finora.finance.data.local.SubscriptionBillEntity
+import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.data.repository.FinoraRepository
+import com.finora.finance.data.repository.runCatchingCancellable
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
-import com.finora.finance.domain.model.AccountType
-import com.finora.finance.domain.model.ThemeMode
+import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.model.*
+import com.finora.finance.export.TabularImportEngine
+import com.finora.finance.worker.FinoraWorkScheduler
 import com.finora.finance.notification.NotificationActionIdempotency
 import com.finora.finance.notification.NotificationActionReceiver
 import com.finora.finance.notification.NotificationActionStore
@@ -70,6 +79,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -84,6 +94,21 @@ import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FinoraApp : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        runCatching { FinoraWorkScheduler.scheduleRecurringWorker(this) }
+        appScope.launch {
+            runCatchingCancellable {
+                val settings = settingsReader()
+                if (settings?.scheduledBackupEnabled == true && !settings.scheduledBackupTreeUri.isNullOrBlank()) {
+                    FinoraWorkScheduler.schedulePeriodicBackup(this@FinoraApp, settings.scheduledBackupTreeUri)
+                }
+            }
+        }
+    }
+
     val database: FinoraDatabase by lazy {
         Room.databaseBuilder(this, FinoraDatabase::class.java, "finora.db")
             .addMigrations(FinoraDatabase.MIGRATION_1_2, FinoraDatabase.MIGRATION_2_3)
@@ -103,6 +128,10 @@ class FinoraApp : Application() {
 
     val notificationActionStore: NotificationActionStore by lazy {
         NotificationActionStore(this)
+    }
+
+    val preferencesStore: FinoraPreferencesStore by lazy {
+        FinoraPreferencesStore(this)
     }
 
     @Volatile
@@ -1439,12 +1468,61 @@ internal fun shouldRelockOnForeground(
 internal fun isValidTopLevelRoute(route: String?): Boolean =
     route in setOf("home", "transactions", "budget", "reports", "settings", "subscriptions")
 
+sealed interface UiOperationState {
+    data object Idle : UiOperationState
+    data class InFlight(val label: String) : UiOperationState
+    data class Success(val message: String, val timestampMillis: Long) : UiOperationState
+    data class Error(val message: String, val timestampMillis: Long) : UiOperationState
+}
+
+/**
+ * Pure coroutine single-flight mutation guard: prevents duplicate tap submissions,
+ * propagates [CancellationException] directly, and updates [UiOperationState] monotonically.
+ */
+internal class SingleFlightMutationExecutor(
+    private val nowProvider: () -> Long = { System.currentTimeMillis() }
+) {
+    private val mutationMutex = Mutex()
+    private val _state = MutableStateFlow<UiOperationState>(UiOperationState.Idle)
+    val state: StateFlow<UiOperationState> = _state.asStateFlow()
+
+    suspend fun <T> execute(label: String, successMessage: String, block: suspend () -> T): Result<T> {
+        if (!mutationMutex.tryLock()) {
+            return Result.failure(IllegalStateException("Operasi '$label' sedang berlangsung."))
+        }
+        return try {
+            _state.value = UiOperationState.InFlight(label)
+            val value = block()
+            _state.value = UiOperationState.Success(successMessage, nowProvider())
+            Result.success(value)
+        } catch (e: CancellationException) {
+            _state.value = UiOperationState.Idle
+            throw e
+        } catch (t: Throwable) {
+            _state.value = UiOperationState.Error(t.message ?: "Operasi gagal.", nowProvider())
+            Result.failure(t)
+        } finally {
+            mutationMutex.unlock()
+        }
+    }
+
+    fun clear() {
+        _state.value = UiOperationState.Idle
+    }
+}
+
 class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     private val finoraApp = app as FinoraApp
     private val repo = finoraApp.repository
     private val actionStore = finoraApp.notificationActionStore
+    private val prefsStore = finoraApp.preferencesStore
+    private val mutationExecutor = SingleFlightMutationExecutor()
     private val pinManager: PinManagerContract
         get() = finoraApp.pinManagerProvider(finoraApp)
+
+    val operationState: StateFlow<UiOperationState> = mutationExecutor.state
+    val operationalPrefs = prefsStore.operationalPrefs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FinoraOperationalPrefs())
 
     val accounts = repo.observeAccounts().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val transactions = repo.observeTransactions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1453,6 +1531,12 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     val budgets = repo.observeBudgets().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val savingsGoals = repo.observeSavingsGoals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val categories = repo.observeCategories().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val subscriptions = repo.observeSubscriptions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recurringTransactions = repo.observeRecurringTransactions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val reminders = repo.observeReminders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val calendarCustomEvents = repo.observeCalendarCustomEvents().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val emergencyFundConfig = repo.observeEmergencyFundConfig().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val netWorthSnapshots = repo.observeNetWorthSnapshots().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isVerifyingPin = MutableStateFlow(false)
     val isVerifyingPin: StateFlow<Boolean> = _isVerifyingPin.asStateFlow()
@@ -1536,6 +1620,76 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         SharingStarted.WhileSubscribed(5000),
         FinancialEngine.computeFinancialPosition(emptyList(), emptyList(), emptyList())
     )
+
+    val monthSummary = transactions.map { txs ->
+        val now = System.currentTimeMillis()
+        val nowZdt = java.time.Instant.ofEpochMilli(now).atZone(Formatters.JAKARTA_ZONE)
+        val monthStart = nowZdt.withDayOfMonth(1).withHour(0).withMinute(0).withSecond(0).withNano(0)
+            .toInstant().toEpochMilli()
+        FinancialEngine.computePeriodSummary(txs, monthStart, now)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        FinancialEngine.computePeriodSummary(emptyList(), 0L, 0L)
+    )
+
+    val budgetEvaluations = combine(budgets, transactions) { b, txs ->
+        FinancialEngine.evaluateBudgets(b, txs)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val categoryBreakdown = combine(transactions, categories) { txs, cats ->
+        val now = System.currentTimeMillis()
+        val nowZdt = java.time.Instant.ofEpochMilli(now).atZone(Formatters.JAKARTA_ZONE)
+        val monthStart = nowZdt.withDayOfMonth(1).withHour(0).withMinute(0).withSecond(0).withNano(0)
+            .toInstant().toEpochMilli()
+        FinancialEngine.computeCategoryBreakdown(txs, cats, monthStart, now)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val monthlyTrend = transactions.map { txs ->
+        FinancialEngine.computeMonthlyTrend(txs, monthsCount = 6)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val subscriptionSummary = subscriptions.map { subs ->
+        PlanningEngine.computeSubscriptionSummary(subs)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PlanningEngine.computeSubscriptionSummary(emptyList())
+    )
+
+    val emergencyFundStatus = combine(emergencyFundConfig, transactions, savingsGoals) { cfg, txs, goals ->
+        PlanningEngine.computeEmergencyFundStatus(
+            config = cfg ?: DefaultSeedData.defaultEmergencyFundConfig(),
+            transactions = txs,
+            savingsGoals = goals
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PlanningEngine.computeEmergencyFundStatus(DefaultSeedData.defaultEmergencyFundConfig(), emptyList(), emptyList())
+    )
+
+    val cashFlowForecast = combine(
+        combine(accounts, transactions, ledgerEntries) { acc, txs, le -> Triple(acc, txs, le) },
+        combine(subscriptions, recurringTransactions, debts) { subs, rec, dbt -> Triple(subs, rec, dbt) }
+    ) { (acc, txs, le), (subs, rec, dbt) ->
+        PlanningEngine.computeCashFlowForecast(
+            accounts = acc,
+            transactions = txs,
+            ledgerEntries = le,
+            subscriptions = subs,
+            recurring = rec,
+            debts = dbt
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        PlanningEngine.computeCashFlowForecast(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+    )
+
+    val netWorthSeries = combine(netWorthSnapshots, position) { snaps, pos ->
+        PlanningEngine.buildNetWorthHistorySeries(snaps, pos)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1870,7 +2024,7 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
                 var advancedToNext = false
                 when (currentPending.action) {
                     NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID -> {
-                        val res = runCatching {
+                        val res = runCatchingCancellable {
                             repo.markSubscriptionPaid(
                                 subscriptionId = currentPending.targetId,
                                 fromNotificationAction = true,
@@ -1908,7 +2062,7 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
                     }
 
                     NotificationActionReceiver.ACTION_SNOOZE_REMINDER -> {
-                        val res = runCatching {
+                        val res = runCatchingCancellable {
                             repo.snoozeSubscriptionOrReminder(
                                 targetKind = currentPending.targetKind,
                                 targetId = currentPending.targetId,
@@ -2212,7 +2366,109 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun createSampleAccount(name: String, openingBalance: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            repo.createAccount(name, AccountType.BANK, openingBalance)
+            mutationExecutor.execute("Buat Akun", "Akun '$name' berhasil dibuat.") {
+                repo.createAccount(name, AccountType.BANK, openingBalance)
+            }
+        }
+    }
+
+    fun clearOperationState() {
+        mutationExecutor.clear()
+    }
+
+    fun recordTransactionAction(tx: TransactionEntity, onDone: (Result<TransactionEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Transaksi", "Transaksi tersimpan.") {
+                repo.recordTransaction(tx)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun recordRefundAction(
+        parentTransactionId: String,
+        amount: Long,
+        accountId: String,
+        notes: String = "",
+        onDone: (Result<TransactionEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Catat Refund", "Refund berhasil dicatat.") {
+                repo.recordRefund(parentTransactionId = parentTransactionId, amount = amount, accountId = accountId, notes = notes)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun exportBackupAction(passphrase: String?, onDone: (Result<BackupExportResult>) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Ekspor Cadangan", "Cadangan siap disimpan.") {
+                repo.exportBackupEnvelope(passphrase).also {
+                    prefsStore.recordBackupOutcome(System.currentTimeMillis(), "SUCCESS")
+                }
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun restoreBackupAction(
+        rawEnvelopeJson: String,
+        passphrase: String?,
+        confirmReplaceExisting: Boolean,
+        onDone: (Result<BackupRestoreResult>) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Pulihkan Cadangan", "Data berhasil dipulihkan.") {
+                repo.restoreBackupEnvelope(rawEnvelopeJson, passphrase, confirmReplaceExisting).getOrThrow().also {
+                    prefsStore.recordBackupOutcome(System.currentTimeMillis(), "RESTORED")
+                }
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun commitImportAction(
+        drafts: List<ImportedTransactionDraft>,
+        targetAccountId: String,
+        skipDuplicates: Boolean = true,
+        onDone: (Result<Int>) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Impor Transaksi", "Impor transaksi selesai.") {
+                repo.commitImportedTransactions(drafts, targetAccountId, skipDuplicates).also { count ->
+                    if (count > 0) prefsStore.recordImportCompleted(System.currentTimeMillis())
+                }
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun processDueRecurringAction() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Proses Jadwal Berulang", "Jadwal berulang diperbarui.") {
+                repo.processDueRecurringTransactions()
+            }
+        }
+    }
+
+    fun setScheduledBackupAction(enabled: Boolean, treeUri: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val label = if (enabled) "Aktifkan Cadangan Terjadwal" else "Nonaktifkan Cadangan Terjadwal"
+            val msg = if (enabled) "Cadangan terjadwal diaktifkan." else "Cadangan terjadwal dinonaktifkan."
+            mutationExecutor.execute(label, msg) {
+                if (enabled) {
+                    require(!treeUri.isNullOrBlank()) { "Pilih folder SAF sebelum mengaktifkan cadangan terjadwal." }
+                    repo.updateSettings {
+                        it.copy(scheduledBackupEnabled = true, scheduledBackupTreeUri = treeUri)
+                    }
+                    FinoraWorkScheduler.schedulePeriodicBackup(finoraApp, treeUri)
+                } else {
+                    repo.updateSettings {
+                        it.copy(scheduledBackupEnabled = false)
+                    }
+                    FinoraWorkScheduler.cancelPeriodicBackup(finoraApp)
+                }
+            }
         }
     }
 

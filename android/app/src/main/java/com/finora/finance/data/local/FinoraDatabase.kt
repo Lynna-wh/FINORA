@@ -29,6 +29,9 @@ interface FinoraDao {
     @Query("SELECT * FROM categories ORDER BY name ASC")
     suspend fun getAllCategories(): List<CategoryEntity>
 
+    @Upsert
+    suspend fun upsertCategory(category: CategoryEntity)
+
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun getCategoryCount(): Int
 
@@ -97,16 +100,37 @@ interface FinoraDao {
     @Query("SELECT * FROM budgets")
     suspend fun getAllBudgets(): List<BudgetEntity>
 
+    @Query("SELECT * FROM budgets WHERE id = :id LIMIT 1")
+    suspend fun getBudgetById(id: String): BudgetEntity?
+
     @Upsert
     suspend fun upsertBudget(budget: BudgetEntity)
+
+    @Query("DELETE FROM budgets WHERE id = :id")
+    suspend fun deleteBudgetById(id: String)
+
+    @Query("SELECT * FROM budget_periods")
+    suspend fun getAllBudgetPeriods(): List<BudgetPeriodEntity>
+
+    @Upsert
+    suspend fun upsertBudgetPeriod(period: BudgetPeriodEntity)
 
     @Query("SELECT * FROM savings_goals")
     fun observeSavingsGoals(): Flow<List<SavingsGoalEntity>>
 
+    @Query("SELECT * FROM savings_goals")
+    suspend fun getAllSavingsGoals(): List<SavingsGoalEntity>
+
+    @Query("SELECT * FROM savings_goals WHERE id = :id LIMIT 1")
+    suspend fun getSavingsGoalById(id: String): SavingsGoalEntity?
+
     @Upsert
     suspend fun upsertSavingsGoal(goal: SavingsGoalEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM savings_contributions")
+    suspend fun getAllSavingsContributions(): List<SavingsContributionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSavingsContribution(contribution: SavingsContributionEntity)
 
     @Query("SELECT * FROM debts")
@@ -115,11 +139,26 @@ interface FinoraDao {
     @Query("SELECT * FROM debts")
     suspend fun getAllDebts(): List<DebtEntity>
 
+    @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
+    suspend fun getDebtById(id: String): DebtEntity?
+
     @Upsert
     suspend fun upsertDebt(debt: DebtEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM debt_payments")
+    suspend fun getAllDebtPayments(): List<DebtPaymentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDebtPayment(payment: DebtPaymentEntity)
+
+    @Query("SELECT * FROM recurring_transactions ORDER BY nextRunMillis ASC")
+    fun observeRecurringTransactions(): Flow<List<RecurringTransactionEntity>>
+
+    @Query("SELECT * FROM recurring_transactions")
+    suspend fun getAllRecurringTransactions(): List<RecurringTransactionEntity>
+
+    @Query("SELECT * FROM recurring_transactions WHERE id = :id LIMIT 1")
+    suspend fun getRecurringById(id: String): RecurringTransactionEntity?
 
     @Query("SELECT * FROM recurring_transactions WHERE isActive = 1")
     suspend fun getActiveRecurring(): List<RecurringTransactionEntity>
@@ -127,8 +166,14 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertRecurring(rec: RecurringTransactionEntity)
 
+    @Query("DELETE FROM recurring_transactions WHERE id = :id")
+    suspend fun deleteRecurringById(id: String)
+
     @Query("SELECT * FROM reminders ORDER BY dueDateMillis ASC")
     fun observeReminders(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders")
+    suspend fun getAllReminders(): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
     suspend fun getReminderById(id: String): ReminderEntity?
@@ -136,11 +181,29 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertReminder(reminder: ReminderEntity)
 
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteReminderById(id: String)
+
+    @Query("SELECT * FROM attachments")
+    suspend fun getAllAttachments(): List<AttachmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAttachments(attachments: List<AttachmentEntity>)
+
+    @Query("SELECT * FROM backup_metadata ORDER BY createdAt DESC")
+    suspend fun getAllBackupMetadata(): List<BackupMetadataEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBackupMetadata(meta: BackupMetadataEntity)
 
+    @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC")
+    suspend fun getAllAuditLogs(): List<AuditLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(log: AuditLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLogs(logs: List<AuditLogEntity>)
 
     @Query("SELECT * FROM audit_logs WHERE id = :id LIMIT 1")
     suspend fun getAuditLogById(id: String): AuditLogEntity?
@@ -170,8 +233,14 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertSubscription(sub: SubscriptionBillEntity)
 
+    @Query("SELECT * FROM subscription_price_history")
+    suspend fun getAllSubscriptionPriceHistory(): List<SubscriptionPriceHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubscriptionPriceHistory(history: SubscriptionPriceHistoryEntity)
+
+    @Query("SELECT * FROM subscription_payments")
+    suspend fun getAllSubscriptionPayments(): List<SubscriptionPaymentEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSubscriptionPayment(payment: SubscriptionPaymentEntity)
@@ -179,8 +248,20 @@ interface FinoraDao {
     @Query("SELECT * FROM calendar_custom_events ORDER BY dateMillis ASC")
     fun observeCalendarCustomEvents(): Flow<List<CalendarCustomEventEntity>>
 
+    @Query("SELECT * FROM calendar_custom_events")
+    suspend fun getAllCalendarCustomEvents(): List<CalendarCustomEventEntity>
+
+    @Query("SELECT * FROM calendar_custom_events WHERE id = :id LIMIT 1")
+    suspend fun getCalendarCustomEventById(id: String): CalendarCustomEventEntity?
+
     @Upsert
     suspend fun upsertCalendarCustomEvent(event: CalendarCustomEventEntity)
+
+    @Query("DELETE FROM calendar_custom_events WHERE id = :id")
+    suspend fun deleteCalendarCustomEventById(id: String)
+
+    @Query("SELECT * FROM emergency_fund_config WHERE id = 'singleton' LIMIT 1")
+    fun observeEmergencyFundConfig(): Flow<EmergencyFundConfigEntity?>
 
     @Query("SELECT * FROM emergency_fund_config WHERE id = 'singleton' LIMIT 1")
     suspend fun getEmergencyFundConfig(): EmergencyFundConfigEntity?
@@ -208,6 +289,109 @@ interface FinoraDao {
 
     @Query("DELETE FROM accounts WHERE isDemo = 1")
     suspend fun deleteDemoAccounts()
+
+    @Query("DELETE FROM budgets WHERE isDemo = 1")
+    suspend fun deleteDemoBudgets()
+
+    @Query("DELETE FROM savings_contributions WHERE isDemo = 1")
+    suspend fun deleteDemoSavingsContributions()
+
+    @Query("DELETE FROM savings_goals WHERE isDemo = 1")
+    suspend fun deleteDemoSavingsGoals()
+
+    @Query("DELETE FROM debt_payments WHERE isDemo = 1")
+    suspend fun deleteDemoDebtPayments()
+
+    @Query("DELETE FROM debts WHERE isDemo = 1")
+    suspend fun deleteDemoDebts()
+
+    @Query("DELETE FROM recurring_transactions WHERE isDemo = 1")
+    suspend fun deleteDemoRecurring()
+
+    @Query("DELETE FROM reminders WHERE isDemo = 1")
+    suspend fun deleteDemoReminders()
+
+    @Query("DELETE FROM subscriptions WHERE isDemo = 1")
+    suspend fun deleteDemoSubscriptions()
+
+    @Query("DELETE FROM calendar_custom_events WHERE isDemo = 1")
+    suspend fun deleteDemoCalendarEvents()
+
+    @Query("DELETE FROM net_worth_snapshots WHERE isDemo = 1")
+    suspend fun deleteDemoNetWorthSnapshots()
+
+    // Transactional restore cleanup (respecting FK child-before-parent ordering)
+    @Query("DELETE FROM ledger_entries")
+    suspend fun deleteAllLedgerEntries()
+
+    @Query("DELETE FROM attachments")
+    suspend fun deleteAllAttachments()
+
+    @Query("DELETE FROM subscription_payments")
+    suspend fun deleteAllSubscriptionPayments()
+
+    @Query("DELETE FROM subscription_price_history")
+    suspend fun deleteAllSubscriptionPriceHistory()
+
+    @Query("DELETE FROM subscriptions")
+    suspend fun deleteAllSubscriptions()
+
+    @Query("DELETE FROM transactions")
+    suspend fun deleteAllTransactions()
+
+    @Query("DELETE FROM budget_periods")
+    suspend fun deleteAllBudgetPeriods()
+
+    @Query("DELETE FROM budgets")
+    suspend fun deleteAllBudgets()
+
+    @Query("DELETE FROM savings_contributions")
+    suspend fun deleteAllSavingsContributions()
+
+    @Query("DELETE FROM savings_goals")
+    suspend fun deleteAllSavingsGoals()
+
+    @Query("DELETE FROM debt_payments")
+    suspend fun deleteAllDebtPayments()
+
+    @Query("DELETE FROM debts")
+    suspend fun deleteAllDebts()
+
+    @Query("DELETE FROM recurring_transactions")
+    suspend fun deleteAllRecurringTransactions()
+
+    @Query("DELETE FROM reminders")
+    suspend fun deleteAllReminders()
+
+    @Query("DELETE FROM calendar_custom_events")
+    suspend fun deleteAllCalendarCustomEvents()
+
+    @Query("DELETE FROM net_worth_snapshots")
+    suspend fun deleteAllNetWorthSnapshots()
+
+    @Query("DELETE FROM accounts")
+    suspend fun deleteAllAccounts()
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAllCategories()
+
+    @Query("DELETE FROM audit_logs")
+    suspend fun deleteAllAuditLogs()
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAccountStrict(account: AccountEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertBudgetStrict(budget: BudgetEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertSavingsGoalStrict(goal: SavingsGoalEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertDebtStrict(debt: DebtEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertSubscriptionStrict(sub: SubscriptionBillEntity)
 }
 
 @Database(

@@ -23,13 +23,18 @@ object Formatters {
     }
 
     fun parseRupiahInput(raw: String): Long? {
-        val cleaned = raw.trim()
+        val trimmed = raw.trim()
+        val negative = trimmed.startsWith("-")
+        val withoutSign = if (negative) trimmed.substring(1).trim() else trimmed
+        val cleaned = withoutSign
             .removePrefix("Rp")
             .removePrefix("rp")
             .replace(".", "")
             .replace(Regex(",\\d+$"), "")
             .replace(Regex("\\s+"), "")
-        return cleaned.toLongOrNull()
+        val parsed = cleaned.toLongOrNull() ?: return null
+        if (parsed < 0L) return null
+        return if (negative) -parsed else parsed
     }
 
     fun formatDateId(millis: Long, pattern: String = "dd MMM yyyy"): String {

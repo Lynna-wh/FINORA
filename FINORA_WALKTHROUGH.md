@@ -2062,3 +2062,132 @@ Diperbaiki pada `android/app/src/main/java/com/finora/finance/MainActivity.kt` (
 ### 5. Status Tahap 1
 
 - **Status:** **`STAGE 1 COMPLETE`** *(orientasi, audit repositori & lingkungan, verifikasi fondasi Android + Earthy Luxury design system, build `app-debug.apk`, `48/48` JVM unit tests, dan kompilasi `androidTest` terverifikasi; eksekusi instrumentation runtime ditunda sesuai keterbatasan emulator/perangkat lokal untuk gerbang P1/Tahap berikutnya).* Menunggu persetujuan pengguna sebelum memulai Tahap 2.
+
+---
+
+## STAGE 2 — CORE DATA, BUSINESS LOGIC, STATE MANAGEMENT, SECURITY & IMPORT/BACKUP
+
+> **Tanggal & Waktu Verifikasi:** `2026-12-15 00:05:53 CST`
+> **Repositori / Cabang / Baseline HEAD:** `https://github.com/Lynna-wh/FINORA.git` · `main` · `1b9de1bd96e9de179774e1c9b586fab1bb6bc6c2`
+> **Cakupan Tahap 2:** Penguatan dan integrasi data layer (Room DAO, DataStore, `FinoraRepository` transaksi atomik), domain & financial engine (`FinancialEngine`, `PlanningEngine`, `Models`), state management (`FinoraViewModel`, `SingleFlightMutationExecutor`), security & privacy (`APP_PIN_FEATURE_ENABLED = false`, `FLAG_SECURE`, `hideAmounts`), serta import/export/backup (`CsvExporterImporter`, `TabularImportEngine`, `FinoraBackupCodec`, `ScheduledBackupWorker`). Tidak membangun seluruh layar UI P2/P4 dan tidak melakukan commit/push/sync.
+
+### 1. Ringkasan Implementasi Tahap 2
+
+- **Data Layer & Persistence (`FinoraDatabase.kt`, `FinoraPreferencesStore.kt`, `FinoraRepository.kt`):**
+  - Mempertahankan skema Room `version = 3` (`22` entitas, `MIGRATION_1_2`, `MIGRATION_2_3`, tanpa destructive migration; `3.json` tidak berubah).
+  - Menambahkan `FinoraPreferencesStore` (DataStore) untuk metadata operasional ringan (`lastBackupAtMillis`, `lastBackupStatus`, `lastImportAtMillis`, `preferredReportRange`) sementara Room tetap otoritatif.
+  - Melengkapi operasi transaksional atomik (`db.withTransaction`) pada `FinoraRepository`: `updateAccount`, `setAccountArchived`, `saveCategory`, `saveBudget`, `deleteBudget`, `saveSavingsGoal`, `contributeToSavingsGoal` (virtual memo vs transfer antar-akun), `createDebt`, `recordDebtPayment` (pemisahan ketat pokok vs bunga/biaya + batas sisa pokok), `saveRecurringTransaction`, `processDueRecurringTransactions` (idempoten `rec:{id}:{periodKey}` + month-end clamping), `saveCalendarCustomEvent`, `deleteCalendarCustomEvent`, `updateEmergencyFundConfig`, `commitImportedTransactions` (atomic rollback saat overdraft), `exportBackupEnvelope`, `restoreBackupEnvelope` (validasi dekripsi, SHA-256, skema v1-v3, dan audit rekonsiliasi SEBELUM mengganti database + konfirmasi eksplisit), dan `clearDemoData`.
+- **Domain & Financial Logic (`FinancialEngine.kt`, `PlanningEngine.kt`, `Models.kt`):**
+  - Menambahkan `computeCategoryBreakdown` (pemotongan net `REFUND`), `computeMonthlyTrend` (6 bulan, pengecualian transfer), `evaluateBudgets` (`WEEKLY`/`MONTHLY`/`CUSTOM`, pemotongan refund, ambang `75/90/100`), `computeNextRecurringMillis` (kebijakan *month-end clamping* + pemulihan `anchorDayOfMonth` pada `Asia/Jakarta`), `buildFinancialCalendarEvents` (agregasi read-only 6 sumber), `buildNetWorthHistorySeries`, dan `globalSearchAllModules` (lintas 7 entitas).
+- **State Management & Workers (`MainActivity.kt`, `FinoraWorkers.kt`):**
+  - Menambahkan `UiOperationState` dan `SingleFlightMutationExecutor` (mencegah double-tap, merambatkan `CancellationException` tanpa menelannya, dan memetakan error dengan aman).
+  - Memperluas `FinoraViewModel` dengan `StateFlow` reaktif (`SharingStarted.WhileSubscribed(5000)`) untuk anggaran, tabungan, langganan, jadwal berulang, pengingat, kalender, dana darurat, proyeksi arus kas, histori kekayaan bersih, tren bulanan, rincian kategori, dan `operationalPrefs` tanpa menyentuh `PinSecurityController` (`APP_PIN_FEATURE_ENABLED = false`).
+  - Memperbarui `RecurringAndReminderWorker` untuk menjalankan `processDueRecurringTransactions()` dan `ScheduledBackupWorker` untuk menulis payload cadangan lengkap via `exportBackupEnvelope`.
+- **Import / Export / Backup (`DocumentExporters.kt`, `FinoraBackupCodec.kt`):**
+  - Menambahkan parser CSV RFC-4180 + sanitasi injeksi formula (`=`, `+`, `-`, `@`, `\t`, `\r`) serta `TabularImportEngine.previewImport` (pemetaan kolom, parsing tanggal & serial Excel, validasi nominal IDR, deteksi duplikat intra-batch & eksisting, dan pelaporan galat per baris).
+  - Menambahkan `FinoraBackupCodec` dengan DTO `@Serializable` untuk snapshot v3 lengkap, kompatibilitas mundur v2, dan validasi rekonsiliasi buku besar pra-restore.
+
+### 2. Bukti Build, Unit Test, Kompilasi Instrumentation & APK
+
+- **Perintah dijalankan di `D:\Ghost Project\AI STUDIO\FINORA\android`:**
+  `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain` -> **BUILD SUCCESSFUL** (`1m 7s`, `15 executed, 40 up-to-date`, `0` compile errors).
+- **Hasil JVM Unit Tests (`:app:testDebugUnitTest`) — `54/54` LULUS (`0` gagal, `0` dilewati, `0` error):**
+  - `com.finora.finance.DesignSystemTokenTest`: `3/3` lulus (`0.07s`)
+  - `com.finora.finance.FinancialEngineTest`: `5/5` lulus (`0.163s`)
+  - `com.finora.finance.FoundationP0UnitTest`: `34/34` lulus (`0.346s`)
+  - `com.finora.finance.PlanningAndSecurityUnitTest`: `6/6` lulus (`0.229s`)
+  - `com.finora.finance.Stage2DomainAndDataUnitTest`: `6/6` lulus (`0.142s`)
+- **Hasil Kompilasi Instrumentation (`:app:compileDebugAndroidTestKotlin`):** **PASS** (termasuk penambahan `testDebtSeparationRecurringIdempotencyImportRollbackAndBackupRestoreRecovery` di `FinoraDatabaseTest.kt`; total `47 @Test` `androidTest`). Eksekusi runtime `connectedDebugAndroidTest` tetap **NOT RUN** karena belum ada emulator/perangkat Android lokal.
+- **Artefak Debug APK:** `android/app/build/outputs/apk/debug/app-debug.apk` (`22,533,260` bytes · SHA-256: `d9ef555d8a362ab8b446cac8ceca6ece484bb3a64beb4ae7da32b02510f38a4d`).
+
+### 3. Berkas Terubah / Ditambahkan (Tahap 2)
+
+- Diubah: `FinoraDatabase.kt`, `FinoraRepository.kt`, `Models.kt`, `FinancialEngine.kt`, `PlanningEngine.kt`, `DocumentExporters.kt`, `FinoraWorkers.kt`, `MainActivity.kt`, `FinoraDatabaseTest.kt`, `FINORA_WALKTHROUGH.md` (append-only).
+- Ditambahkan: `FinoraPreferencesStore.kt`, `FinoraBackupCodec.kt`, `Stage2DomainAndDataUnitTest.kt`.
+
+### 4. Status Tahap 2
+
+- **Status:** **`STAGE 2 COMPLETE — AWAITING USER APPROVAL`** *(tidak ada commit/push/sync atau implementasi UI Tahap 3).*
+
+---
+
+## STAGE 2 FINAL REMEDIATION & PRE-STAGE 3 READINESS GATE
+
+> **Tanggal & Waktu Verifikasi:** `2026-12-15 00:31:29 CST`
+> **Repositori / Cabang / Baseline HEAD:** `https://github.com/Lynna-wh/FINORA.git` · `main` · `1b9de1bd96e9de179774e1c9b586fab1bb6bc6c2`
+> **Laporan Lengkap:** `FINORA_STAGE_2_FINAL_REMEDIATION_REPORT.md`
+
+### 1. Perbaikan Prioritas 1–5 & Keamanan/State
+
+- **Priority 1 (Cancellation & Worker Outcomes):** Menambahkan `runCatchingCancellable` (`CancellationException` selalu dirambatkan ulang) di seluruh jalur suspend (`FinoraRepository.kt`, `NotificationActionReceiver.kt`, `MainActivity.kt`), serta memperbaiki `RecurringAndReminderWorker` agar membedakan `Result.success()`, bounded `Result.retry()` (`MAX_RETRY_ATTEMPTS = 2`), dan `Result.failure()`.
+- **Priority 2 (Scheduled Backup Reliability):** Memperbaiki konstruktor `ScheduledBackupWorker` menjadi standar WorkManager `(Context, WorkerParameters)`, menambahkan `FinoraWorkScheduler` (`scheduleRecurringWorker`, `schedulePeriodicBackup`, `cancelPeriodicBackup`) dari `FinoraApp.onCreate` & `FinoraViewModel.setScheduledBackupAction`, memisahkan `buildBackupEnvelope` dari `recordBackupMetadata`, serta memverifikasi berkas SAF non-kosong sebelum status `"SUCCESS"` dan membersihkan berkas parsial bila gagal.
+- **Priority 3 (Backup Snapshot Consistency & 22-Entity Coverage):** Membaca seluruh snapshot cadangan di dalam satu transaksi `db.withTransaction`, menyaring konsisten `budgetPeriods`/`savingsContributions`/`debtPayments`/`attachments` terhadap ID non-demo induk, menambahkan ekspor/restore metadata `AttachmentEntity` & `AuditLogEntity` (`backup_metadata` dikecualikan secara sengaja), dan memperketat validasi FK pra-restore di `FinoraBackupCodec`.
+- **Priority 4 (CSV Signed Numbers & XLSX Resource Bounds):** Memperbaiki `CsvExporterImporter` dan `Formatters.parseRupiahInput` agar nominal bertanda negatif (`-50000`, `-Rp 75.000`) tidak dibalik menjadi positif dan dilaporkan sebagai galat baris yang jelas; menambahkan `neutralizeExportText` pada kolom teks ekspor; serta menerapkan batas sumber daya aman Android pada `XlsxImporter` (`10 MiB` terkompresi, `20 MiB` terdekompresi, `8 MiB`/XML, `128` entri ZIP, `16` sheet, `25.000` baris/sheet, `64` sel/baris, `250.000` sel/sheet, `4.096` karakter/sel, plus penanganan `XmlPullParserException`).
+- **Priority 5 (Financial Overflow & Reconciliation):** Menambahkan aritmetika `Long` terperiksa (`safeAdd`, `safeSub`, `safeMul`, `safeBpsRatio`, `safeScaledDivide` berbasis `BigInteger`) pada `FinancialEngine`, `PlanningEngine`, dan `FinoraRepository`; memperluas `runReconciliationAudit` (utang & tujuan transfer) di dalam transaksi; serta mengikat `debts` secara reaktif pada `FinoraViewModel.cashFlowForecast`.
+- **Security & Dokumentasi:** Mempertahankan `APP_PIN_FEATURE_ENABLED = false` (`MainActivity.kt:233`), `FLAG_SECURE`, `hideAmounts`, `BackupCryptoManager`, dan menyelaraskan `SECURITY.md` terhadap kebijakan `SECURITY_PRIVACY.md` tanpa menghapus catatan historis.
+
+### 2. Bukti Build, Unit Test, Kompilasi Instrumentation & APK
+
+- **Perintah (`D:\Ghost Project\AI STUDIO\FINORA\android`):**
+  `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain` -> **BUILD SUCCESSFUL** (`27s`, exit code `0`).
+- **JVM Unit Tests (`:app:testDebugUnitTest`) — `57/57` LULUS (`0` gagal, `0` dilewati, `0` error):**
+  - `DesignSystemTokenTest`: `3/3` · `FinancialEngineTest`: `5/5` · `FoundationP0UnitTest`: `34/34` · `PlanningAndSecurityUnitTest`: `6/6` · `Stage2DomainAndDataUnitTest`: `9/9`
+- **Kompilasi Instrumentation (`:app:compileDebugAndroidTestKotlin`):** **PASS** (`49 @Test` terkompilasi, termasuk 2 tes baru di `FinoraDatabaseTest.kt`). Runtime `connectedDebugAndroidTest` **TIDAK DIJALANKAN** (`adb devices -l` kosong / belum ada emulator atau perangkat).
+- **Debug APK:** `android/app/build/outputs/apk/debug/app-debug.apk` (`22,549,799` bytes · SHA-256: `0c945f4f5f9e4284aa5c8e941911bebc358412c7acb0e6cd6c2ebfdb0162b7eb` · `com.finora.finance`, `versionCode=2`, `versionName=1.1.0`, `minSdk=26`, `targetSdk=35`, tanpa `INTERNET`).
+
+### 3. Status Akhir Gerbang Kesiapan Pra-Tahap 3
+
+- **Status:** **`STAGE 2 COMPLETE — READY FOR PRE-STAGE 3 REVIEW`** *(belum ada commit, push, release, sync AI Studio, atau implementasi UI Tahap 3).*
+
+
+## STAGE 2 TARGETED REMEDIATION — XLSX DECOMPRESSION SAFETY (2026-12-22 00:35 CST)
+
+**Baseline:** `main` @ `1b9de1bd96e9de179774e1c9b586fab1bb6bc6c2` (Stage 2 remains uncommitted).
+
+**Root cause:** `XlsxImporter.parseWorkbook` only drained entries ending in `.xml`; non-XML ZIP
+entries were skipped by `nextEntry` without being read, so their decompressed bytes never counted
+against the 20 MiB cumulative budget or any per-entry cap. Oversized binary parts could inflate
+memory/CPU inside a <10 MiB archive.
+
+**Fix (`DocumentExporters.kt`):**
+- Added `MAX_ENTRY_DECOMPRESSED_BYTES = 8 MiB`, applied to EVERY entry; `MAX_XML_ENTRY_BYTES` aliases it.
+- Extracted the ZIP loop into `internal fun scanArchive(input)`; every entry now goes through `consumeEntry(...)`.
+- `readBoundedEntryBytes` → `consumeEntry(zip, name, priorTotal, retain)` returning `DrainedEntry(bytes?, decompressedBytes)`. Binary entries are drained, counted, and discarded (no buffer allocated).
+- `ZipException`/`IOException` mapped to `IllegalArgumentException` with clear Indonesian messages.
+
+**Tests (new):** `XlsxDecompressionSafetyTest` — 8 tests covering oversized binary entry, cumulative binary bypass, oversized XML entry, XML+binary total breach, 129-entry cap, valid archive with legitimate binary parts, truncated archive, and unchanged formula sanitization.
+
+**Build/test evidence:** `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --console=plain` → BUILD SUCCESSFUL, exit 0. JVM: 65/65 passed (57 pre-existing + 8 new), 0 failed/skipped/errors. Instrumentation: 49 @Test compiled; runtime NOT executed (no device/AVD).
+
+**APK:** 22,550,342 bytes · SHA-256 `42f91c787689cdcbda46fc4eaa322c923fd16e635194af0b5dce9d8c8eb99996` · `com.finora.finance` v2/1.1.0 · minSdk 26 / targetSdk 35 · no INTERNET permission.
+
+**Export:** `review_exports/XLSX_REMEDIATION_20261222_003525/` — ZIP 63 entries, 301,042 bytes, SHA-256 `f937a4f38a6ccad48fd10f6268a524887dd6649812bc821dab1e19196dcc4932`, integrity clean, no duplicate paths, 63/63 manifest match.
+
+**Status:** `TARGETED REMEDIATION COMPLETE — READY FOR INDEPENDENT RE-AUDIT`. No commit, push, tag, release, or AI Studio sync. Stage 3 not started.
+
+
+## FINAL STAGE 2 REMEDIATION — XLSX E2E, MANIFEST & REPORT CONSISTENCY (2026-12-22 01:15 CST)
+
+**Baseline:** `main` @ `1b9de1bd96e9de179774e1c9b586fab1bb6bc6c2` (uncommitted, unchanged).
+
+**Finding A (XLSX E2E):** `XlsxImporter` used `android.util.Xml.newPullParser()`, a throwing stub on
+the JVM, so no unit test could reach the XML parse path. Production now uses a cached
+`XmlPullParserFactory` (`newXmlPullParser()`), the platform kxml2 parser on Android and the same
+implementation on the JVM via `testImplementation("net.sf.kxml:kxml2:2.3.0")` (test scope only).
+New `XlsxImportEndToEndTest` (7 tests) parses a structurally complete workbook through
+`XlsxImporter.parseWorkbook` and asserts exact cell values plus four negative resource cases.
+
+**Finding B (manifest):** `STAGE_2_MANIFEST_SHA256.txt` is now packed in the ZIP and lists every
+other entry (self-listing omitted as mathematically circular; manifest hash recorded in
+`ZIP_SHA256.txt` outside the archive).
+
+**Finding C (report consistency):** `FINORA_STAGE_2_FINAL_REMEDIATION_REPORT.md` now states `72/72`
+in the executive summary and Section G; `57/57` retained once, explicitly labelled historical.
+
+**Verification:** `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain` -> BUILD SUCCESSFUL, exit 0, 72/72 JVM tests (0 failed/skipped/errors). Instrumentation 49 @Test compiled; runtime NOT executed (no device/AVD).
+
+**APK:** 22,550,726 bytes · SHA-256 `63e20db11f5ff0e1db597f12a3ef75abe017afffcc270a2e97ac0022bdbccc0c` · v2/1.1.0 · minSdk 26 / targetSdk 35 · no INTERNET.
+
+**Export:** `review_exports/FINAL_STAGE_2_REVIEW_20261222_011500/` — 66 entries, 309,227 bytes, SHA-256 `df597f765f403d82b5a7a3f7af851726b957e848a8e86cc69630f9ab26844050`, CRC PASS, 65/65 manifest checksums verified, 0 duplicates, 0 missing/extra.
+
+**Status:** `TARGETED REMEDIATION COMPLETE — READY FOR INDEPENDENT RE-AUDIT`. No commit, push, tag, release, or AI Studio sync. Stage 3 not started.

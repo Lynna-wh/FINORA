@@ -15,6 +15,7 @@ object PlanningEngine {
     private val MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM").withZone(JAKARTA)
     private const val DAY_MS = 24L * 3600L * 1000L
 
+    fun jakartaZone(): ZoneId = JAKARTA
     fun jakartaDayKey(millis: Long): String = DAY_FMT.format(Instant.ofEpochMilli(millis))
     fun jakartaMonthKey(millis: Long): String = MONTH_FMT.format(Instant.ofEpochMilli(millis))
 
@@ -35,14 +36,52 @@ object PlanningEngine {
         }
     }
 
+    /**
+     * Month-end recurrence policy (Asia/Jakarta):
+     * Monthly/Quarterly/Yearly schedules advance calendar units via ZonedDateTime and clamp to the
+     * target month's last day when the anchor day exceeds that month's length (e.g. Jan 31 -> Feb 28/29).
+     * When [anchorDayOfMonth] is preserved across cycles, subsequent months with enough days restore it.
+     */
+    fun computeNextRecurringMillis(
+        currentMillis: Long,
+        frequency: RecurrenceFrequency,
+        customDays: Int? = null,
+        anchorDayOfMonth: Int? = null
+    ): Long {
+        val zdt = Instant.ofEpochMilli(currentMillis).atZone(JAKARTA)
+        fun clampAnchor(target: java.time.ZonedDateTime): Long {
+            if (anchorDayOfMonth == null) return target.toInstant().toEpochMilli()
+            val maxDay = target.toLocalDate().lengthOfMonth()
+            return target.withDayOfMonth(anchorDayOfMonth.coerceIn(1, maxDay)).toInstant().toEpochMilli()
+        }
+        return when (frequency) {
+            RecurrenceFrequency.DAILY -> zdt.plusDays(1).toInstant().toEpochMilli()
+            RecurrenceFrequency.WEEKLY -> zdt.plusWeeks(1).toInstant().toEpochMilli()
+            RecurrenceFrequency.MONTHLY -> clampAnchor(zdt.plusMonths(1))
+            RecurrenceFrequency.QUARTERLY -> clampAnchor(zdt.plusMonths(3))
+            RecurrenceFrequency.YEARLY -> clampAnchor(zdt.plusYears(1))
+            RecurrenceFrequency.CUSTOM -> currentMillis + (customDays ?: 30).coerceAtLeast(1) * DAY_MS
+        }
+    }
+
+    fun computeRecurringPeriodKey(millis: Long, frequency: RecurrenceFrequency): String = when (frequency) {
+        RecurrenceFrequency.DAILY, RecurrenceFrequency.WEEKLY, RecurrenceFrequency.CUSTOM -> jakartaDayKey(millis)
+        RecurrenceFrequency.MONTHLY, RecurrenceFrequency.QUARTERLY -> jakartaMonthKey(millis)
+        RecurrenceFrequency.YEARLY -> jakartaDayKey(millis).take(4)
+    }
+
     fun normalizeMonthlyCostIdr(sub: SubscriptionBillEntity): Long {
         if (!sub.isActive) return 0L
         return when (sub.cycle) {
-            SubscriptionCycle.WEEKLY -> (sub.amount * 52L) / 12L
+            SubscriptionCycle.WEEKLY -> FinancialEngine.safeScaledDivide(sub.amount, 52L, 12L)
             SubscriptionCycle.MONTHLY -> sub.amount
             SubscriptionCycle.QUARTERLY -> sub.amount / 3L
             SubscriptionCycle.YEARLY -> sub.amount / 12L
-            SubscriptionCycle.CUSTOM -> (sub.amount * 30L) / (sub.customIntervalDays ?: 30).coerceAtLeast(1)
+            SubscriptionCycle.CUSTOM -> FinancialEngine.safeScaledDivide(
+                sub.amount,
+                30L,
+                (sub.customIntervalDays ?: 30).coerceAtLeast(1).toLong()
+            )
         }
     }
 
@@ -58,10 +97,10 @@ object PlanningEngine {
         for (s in subscriptions) {
             if (!s.isActive) continue
             active++
-            monthly += normalizeMonthlyCostIdr(s)
+            monthly = FinancialEngine.safeAdd(monthly, normalizeMonthlyCostIdr(s))
             val ck = computeSubscriptionCycleKey(s.nextDueMillis, s.cycle)
             if (s.lastPaidCycleKey != ck) {
-                unpaid += s.amount
+                unpaid = FinancialEngine.safeAdd(unpaid, s.amount)
                 if (s.nextDueMillis < nowMillis) overdue++
                 else if (s.nextDueMillis <= nowMillis + s.reminderDaysBefore.coerceAtLeast(1) * DAY_MS) dueSoon++
             }
@@ -69,7 +108,7 @@ object PlanningEngine {
         return SubscriptionSummary(
             activeCount = active,
             monthlyNormalizedTotal = monthly,
-            annualNormalizedTotal = monthly * 12L,
+            annualNormalizedTotal = FinancialEngine.safeMul(monthly, 12L),
             dueSoonCount = dueSoon,
             overdueCount = overdue,
             unpaidCycleTotal = unpaid
@@ -96,28 +135,34 @@ object PlanningEngine {
             if (tx.type != TransactionType.EXPENSE && tx.type != TransactionType.REFUND) continue
             if (essentialSet.isNotEmpty() && tx.categoryId !in essentialSet) continue
             val mk = jakartaMonthKey(tx.dateMillis)
-            val delta = if (tx.type == TransactionType.REFUND) -tx.amount else tx.amount
-            monthTotals[mk] = (monthTotals[mk] ?: 0L) + delta
+            val prev = monthTotals[mk] ?: 0L
+            monthTotals[mk] = if (tx.type == TransactionType.REFUND) {
+                FinancialEngine.safeSub(prev, tx.amount)
+            } else {
+                FinancialEngine.safeAdd(prev, tx.amount)
+            }
         }
 
         val activeTotals = monthTotals.values.filter { it > 0L }
-        val monthlyEssential = if (activeTotals.isNotEmpty()) activeTotals.sum() / activeTotals.size else 0L
+        val sumActive = activeTotals.fold(0L) { acc, v -> FinancialEngine.safeAdd(acc, v) }
+        val monthlyEssential = if (activeTotals.isNotEmpty()) sumActive / activeTotals.size else 0L
         val targetMonths = config.targetMonths.coerceIn(1, 36)
-        val targetFund = monthlyEssential * targetMonths
+        val targetFund = FinancialEngine.safeMul(monthlyEssential, targetMonths.toLong())
 
         val currentFund = if (config.linkedGoalId != null) {
             savingsGoals.firstOrNull { it.id == config.linkedGoalId }?.currentAmount?.coerceAtLeast(0L) ?: 0L
         } else {
-            savingsGoals.filter { it.category == "EMERGENCY" }.sumOf { it.currentAmount.coerceAtLeast(0L) }
+            savingsGoals.filter { it.category == "EMERGENCY" }
+                .fold(0L) { acc, g -> FinancialEngine.safeAdd(acc, g.currentAmount.coerceAtLeast(0L)) }
         }
 
-        val deficit = (targetFund - currentFund).coerceAtLeast(0L)
-        val progressBps = if (targetFund > 0L) ((currentFund * 10_000L) / targetFund).coerceAtMost(10_000L) else 0L
+        val deficit = FinancialEngine.safeSub(targetFund, currentFund).coerceAtLeast(0L)
+        val progressBps = if (targetFund > 0L) FinancialEngine.safeBpsRatio(currentFund, targetFund).coerceAtMost(10_000L) else 0L
         val suggested = config.monthlyTargetContribution?.takeIf { it > 0L }
-            ?: if (deficit > 0L) (deficit + 11L) / 12L else 0L
+            ?: if (deficit > 0L) (FinancialEngine.safeAdd(deficit, 11L) / 12L) else 0L
         val etaMonths = when {
             deficit == 0L -> 0
-            suggested > 0L -> ((deficit + suggested - 1L) / suggested).toInt()
+            suggested > 0L -> ((FinancialEngine.safeAdd(deficit, suggested - 1L)) / suggested).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             else -> null
         }
 
@@ -159,8 +204,8 @@ object PlanningEngine {
                 if (tx.dateMillis < thirtyDaysAgo || tx.dateMillis > nowMillis) continue
                 if (tx.subscriptionBillId != null || tx.recurringId != null) continue
                 when (tx.type) {
-                    TransactionType.EXPENSE, TransactionType.DEBT_INTEREST_PAID -> total += tx.amount
-                    TransactionType.REFUND -> total -= tx.amount
+                    TransactionType.EXPENSE, TransactionType.DEBT_INTEREST_PAID -> total = FinancialEngine.safeAdd(total, tx.amount)
+                    TransactionType.REFUND -> total = FinancialEngine.safeSub(total, tx.amount)
                     else -> Unit
                 }
             }
@@ -181,7 +226,7 @@ object PlanningEngine {
                     val ck = computeSubscriptionCycleKey(cursor, sub.cycle)
                     if (sub.lastPaidCycleKey != ck) {
                         val dk = jakartaDayKey(cursor)
-                        outByDay[dk] = (outByDay[dk] ?: 0L) + sub.amount
+                        outByDay[dk] = FinancialEngine.safeAdd(outByDay[dk] ?: 0L, sub.amount)
                     }
                 }
                 cursor = computeNextDueMillis(cursor, sub.cycle, sub.customIntervalDays)
@@ -193,8 +238,8 @@ object PlanningEngine {
             if (!rec.isActive || rec.type == TransactionType.TRANSFER || rec.type == TransactionType.SAVINGS_TRANSFER) continue
             if (rec.nextRunMillis in nowMillis..endMillis) {
                 val dk = jakartaDayKey(rec.nextRunMillis)
-                if (rec.type == TransactionType.INCOME) inByDay[dk] = (inByDay[dk] ?: 0L) + rec.amount
-                else if (rec.type == TransactionType.EXPENSE) outByDay[dk] = (outByDay[dk] ?: 0L) + rec.amount
+                if (rec.type == TransactionType.INCOME) inByDay[dk] = FinancialEngine.safeAdd(inByDay[dk] ?: 0L, rec.amount)
+                else if (rec.type == TransactionType.EXPENSE) outByDay[dk] = FinancialEngine.safeAdd(outByDay[dk] ?: 0L, rec.amount)
             }
         }
 
@@ -208,9 +253,12 @@ object PlanningEngine {
             val dk = jakartaDayKey(dayMillis)
             val schedIn = inByDay[dk] ?: 0L
             val schedOut = outByDay[dk] ?: 0L
-            running = running + schedIn - schedOut - estDailyExp
-            totalIn += schedIn
-            totalOut += schedOut + estDailyExp
+            running = FinancialEngine.safeSub(
+                FinancialEngine.safeSub(FinancialEngine.safeAdd(running, schedIn), schedOut),
+                estDailyExp
+            )
+            totalIn = FinancialEngine.safeAdd(totalIn, schedIn)
+            totalOut = FinancialEngine.safeAdd(totalOut, FinancialEngine.safeAdd(schedOut, estDailyExp))
             if (running < minBal) minBal = running
             val warn = running < 0L || running < lowBalanceThreshold
             if (running < 0L) deficitDays++
@@ -267,26 +315,28 @@ object PlanningEngine {
                     val d = ordered[i].first
                     val minPay = ordered[i].third
                     if (rem[i] <= 0L) {
-                        rolled += minPay
+                        rolled = FinancialEngine.safeAdd(rolled, minPay)
                         continue
                     }
-                    val mInt = if (d.annualInterestRateBps > 0L) (rem[i] * d.annualInterestRateBps) / (12L * 10_000L) else 0L
-                    interestAcc[i] += mInt
-                    totalInt += mInt
-                    val due = rem[i] + mInt
+                    val mInt = if (d.annualInterestRateBps > 0L) {
+                        FinancialEngine.safeScaledDivide(rem[i], d.annualInterestRateBps, 12L * 10_000L)
+                    } else 0L
+                    interestAcc[i] = FinancialEngine.safeAdd(interestAcc[i], mInt)
+                    totalInt = FinancialEngine.safeAdd(totalInt, mInt)
+                    val due = FinancialEngine.safeAdd(rem[i], mInt)
                     val pay = minPay.coerceAtMost(due)
-                    rem[i] = due - pay
+                    rem[i] = FinancialEngine.safeSub(due, pay)
                     if (rem[i] == 0L && paidMonth[i] == 0) {
                         paidMonth[i] = month
-                        rolled += (minPay - pay).coerceAtLeast(0L)
+                        rolled = FinancialEngine.safeAdd(rolled, FinancialEngine.safeSub(minPay, pay).coerceAtLeast(0L))
                     }
                 }
                 for (i in ordered.indices) {
                     if (rolled <= 0L) break
                     if (rem[i] <= 0L) continue
                     val ex = rolled.coerceAtMost(rem[i])
-                    rem[i] -= ex
-                    rolled -= ex
+                    rem[i] = FinancialEngine.safeSub(rem[i], ex)
+                    rolled = FinancialEngine.safeSub(rolled, ex)
                     if (rem[i] == 0L && paidMonth[i] == 0) paidMonth[i] = month
                 }
             }
@@ -306,8 +356,11 @@ object PlanningEngine {
 
         val (baseStats, _) = runSim(0L)
         val (simStats, simItems) = runSim(extraMonthlyPayment)
-        val totalPrincipal = active.sumOf { it.second }
-        val minBudget = active.sumOf { it.third } + extraMonthlyPayment.coerceAtLeast(0L)
+        val totalPrincipal = active.fold(0L) { acc, t -> FinancialEngine.safeAdd(acc, t.second) }
+        val minBudget = FinancialEngine.safeAdd(
+            active.fold(0L) { acc, t -> FinancialEngine.safeAdd(acc, t.third) },
+            extraMonthlyPayment.coerceAtLeast(0L)
+        )
 
         return DebtPayoffPlanResult(
             strategy = strategy,
@@ -321,6 +374,200 @@ object PlanningEngine {
             interestSaved = (baseStats.second - simStats.second).coerceAtLeast(0L),
             monthsSaved = (baseStats.first - simStats.first).coerceAtLeast(0),
             payoffOrder = simItems
+        )
+    }
+
+    /**
+     * M17 Financial Calendar: aggregates 6 event sources strictly read-only without ledger writes.
+     */
+    fun buildFinancialCalendarEvents(
+        transactions: List<TransactionEntity>,
+        subscriptions: List<SubscriptionBillEntity>,
+        recurring: List<RecurringTransactionEntity>,
+        debts: List<DebtEntity>,
+        reminders: List<ReminderEntity>,
+        customEvents: List<CalendarCustomEventEntity>,
+        startMillis: Long,
+        endMillis: Long
+    ): List<CalendarEventItem> {
+        val items = mutableListOf<CalendarEventItem>()
+
+        for (tx in transactions) {
+            if (!FinancialEngine.isActive(tx) || tx.dateMillis < startMillis || tx.dateMillis > endMillis) continue
+            val isInflow = tx.type == TransactionType.INCOME ||
+                tx.type == TransactionType.REFUND ||
+                tx.type == TransactionType.RECEIVABLE_INTEREST_RECEIVED ||
+                tx.type == TransactionType.RECEIVABLE_REPAY_PRINCIPAL ||
+                tx.type == TransactionType.DEBT_BORROW
+            items += CalendarEventItem(
+                id = "cal-tx-${tx.id}",
+                source = CalendarEventSource.TRANSACTION,
+                title = tx.description,
+                dateMillis = tx.dateMillis,
+                dayKey = jakartaDayKey(tx.dateMillis),
+                amount = tx.amount,
+                isInflow = isInflow,
+                isCompleted = true,
+                relatedEntityId = tx.id
+            )
+        }
+
+        for (sub in subscriptions) {
+            if (!sub.isActive || sub.nextDueMillis < startMillis || sub.nextDueMillis > endMillis) continue
+            val ck = computeSubscriptionCycleKey(sub.nextDueMillis, sub.cycle)
+            items += CalendarEventItem(
+                id = "cal-sub-${sub.id}",
+                source = CalendarEventSource.SUBSCRIPTION,
+                title = sub.name,
+                dateMillis = sub.nextDueMillis,
+                dayKey = jakartaDayKey(sub.nextDueMillis),
+                amount = sub.amount,
+                isInflow = false,
+                isCompleted = sub.lastPaidCycleKey == ck,
+                relatedEntityId = sub.id
+            )
+        }
+
+        for (rec in recurring) {
+            if (!rec.isActive || rec.nextRunMillis < startMillis || rec.nextRunMillis > endMillis) continue
+            val isInflow = rec.type == TransactionType.INCOME
+            items += CalendarEventItem(
+                id = "cal-rec-${rec.id}",
+                source = CalendarEventSource.RECURRING,
+                title = rec.title,
+                dateMillis = rec.nextRunMillis,
+                dayKey = jakartaDayKey(rec.nextRunMillis),
+                amount = rec.amount,
+                isInflow = isInflow,
+                isCompleted = false,
+                relatedEntityId = rec.id
+            )
+        }
+
+        for (d in debts) {
+            val due = d.dueDateMillis ?: continue
+            if (d.isSettled || due < startMillis || due > endMillis) continue
+            val rem = (d.principalAmount - d.paidPrincipalAmount).coerceAtLeast(0L)
+            items += CalendarEventItem(
+                id = "cal-debt-${d.id}",
+                source = CalendarEventSource.DEBT_DUE,
+                title = if (d.direction == DebtDirection.BORROWED) "Jatuh tempo utang: ${d.counterpartyName}"
+                else "Jatuh tempo piutang: ${d.counterpartyName}",
+                dateMillis = due,
+                dayKey = jakartaDayKey(due),
+                amount = rem,
+                isInflow = d.direction == DebtDirection.LENT,
+                isCompleted = false,
+                relatedEntityId = d.id
+            )
+        }
+
+        for (rem in reminders) {
+            if (!rem.isEnabled || rem.dueDateMillis < startMillis || rem.dueDateMillis > endMillis) continue
+            items += CalendarEventItem(
+                id = "cal-rem-${rem.id}",
+                source = CalendarEventSource.REMINDER,
+                title = rem.title,
+                dateMillis = rem.dueDateMillis,
+                dayKey = jakartaDayKey(rem.dueDateMillis),
+                amount = rem.amount,
+                isInflow = false,
+                isCompleted = rem.isCompleted,
+                relatedEntityId = rem.id
+            )
+        }
+
+        for (ev in customEvents) {
+            if (ev.dateMillis < startMillis || ev.dateMillis > endMillis) continue
+            items += CalendarEventItem(
+                id = "cal-custom-${ev.id}",
+                source = CalendarEventSource.CUSTOM,
+                title = ev.title,
+                dateMillis = ev.dateMillis,
+                dayKey = jakartaDayKey(ev.dateMillis),
+                amount = ev.amount,
+                isInflow = ev.kind == "INCOME_EXPECTED",
+                isCompleted = ev.isCompleted,
+                relatedEntityId = ev.id
+            )
+        }
+
+        return items.sortedBy { it.dateMillis }
+    }
+
+    /**
+     * M20 Net Worth History: combines persisted ACTUAL snapshots with live CURRENT financial position.
+     */
+    fun buildNetWorthHistorySeries(
+        snapshots: List<NetWorthSnapshotEntity>,
+        currentPosition: FinancialPosition,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<NetWorthHistoryPoint> {
+        val currentPeriodKey = jakartaMonthKey(nowMillis)
+        val storedPoints = snapshots
+            .sortedBy { it.timestamp }
+            .map {
+                NetWorthHistoryPoint(
+                    periodKey = it.periodKey,
+                    timestamp = it.timestamp,
+                    totalAssets = it.totalAssets,
+                    totalLiabilities = it.totalLiabilities,
+                    netWorth = it.netWorth,
+                    kind = it.kind,
+                    isStale = it.isStale
+                )
+            }
+        val livePoint = NetWorthHistoryPoint(
+            periodKey = currentPeriodKey,
+            timestamp = nowMillis,
+            totalAssets = currentPosition.totalAssets,
+            totalLiabilities = currentPosition.totalLiabilities,
+            netWorth = currentPosition.netWorth,
+            kind = "CURRENT",
+            isStale = false
+        )
+        return storedPoints.filterNot { it.periodKey == currentPeriodKey && !it.isStale } + livePoint
+    }
+
+    /**
+     * M14 Global Search across all core financial modules.
+     */
+    fun globalSearchAllModules(
+        query: String,
+        transactions: List<TransactionEntity>,
+        accounts: List<AccountEntity>,
+        categories: List<CategoryEntity>,
+        budgets: List<BudgetEntity>,
+        savingsGoals: List<SavingsGoalEntity>,
+        debts: List<DebtEntity>,
+        subscriptions: List<SubscriptionBillEntity>
+    ): GlobalSearchResults {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            return GlobalSearchResults("", emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        }
+        return GlobalSearchResults(
+            query = query.trim(),
+            transactionIds = transactions.filter {
+                it.description.lowercase().contains(q) ||
+                    it.notes.lowercase().contains(q) ||
+                    it.sourceName.lowercase().contains(q) ||
+                    it.amount.toString().contains(q)
+            }.map { it.id },
+            accountIds = accounts.filter {
+                it.name.lowercase().contains(q) || it.description.lowercase().contains(q) || it.type.name.lowercase().contains(q)
+            }.map { it.id },
+            categoryIds = categories.filter { it.name.lowercase().contains(q) }.map { it.id },
+            budgetIds = budgets.filter { it.name.lowercase().contains(q) }.map { it.id },
+            savingsGoalIds = savingsGoals.filter {
+                it.name.lowercase().contains(q) || it.notes.lowercase().contains(q)
+            }.map { it.id },
+            debtIds = debts.filter {
+                it.counterpartyName.lowercase().contains(q) || it.notes.lowercase().contains(q)
+            }.map { it.id },
+            subscriptionIds = subscriptions.filter {
+                it.name.lowercase().contains(q) || it.notes.lowercase().contains(q)
+            }.map { it.id }
         )
     }
 }

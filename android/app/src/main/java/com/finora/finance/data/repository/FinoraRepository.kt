@@ -6,7 +6,19 @@ import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.*
 import com.finora.finance.notification.NotificationActionIdempotency
+import com.finora.finance.security.BackupCryptoManager
+import kotlinx.coroutines.CancellationException
+import java.time.Instant
 import java.util.UUID
+
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
 class FinoraRepository(
     private val db: FinoraDatabase,
@@ -21,9 +33,11 @@ class FinoraRepository(
     fun observeBudgets() = dao.observeBudgets()
     fun observeSavingsGoals() = dao.observeSavingsGoals()
     fun observeDebts() = dao.observeDebts()
+    fun observeRecurringTransactions() = dao.observeRecurringTransactions()
     fun observeReminders() = dao.observeReminders()
     fun observeSubscriptions() = dao.observeSubscriptions()
     fun observeCalendarCustomEvents() = dao.observeCalendarCustomEvents()
+    fun observeEmergencyFundConfig() = dao.observeEmergencyFundConfig()
     fun observeNetWorthSnapshots() = dao.observeNetWorthSnapshots()
     fun observeSettings() = dao.observeSettings()
 
@@ -102,6 +116,891 @@ class FinoraRepository(
         }
         notifyDataMutated()
         return created
+    }
+
+    // M03: Account updates & archive guards
+    suspend fun updateAccount(
+        accountId: String,
+        name: String,
+        type: AccountType,
+        allowOverdraft: Boolean,
+        description: String = ""
+    ): AccountEntity {
+        val updated = db.withTransaction {
+            require(name.isNotBlank()) { "Nama akun tidak boleh kosong." }
+            val existing = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
+            val next = existing.copy(
+                name = name.trim(),
+                type = type,
+                allowOverdraft = allowOverdraft,
+                description = description.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertAccount(next)
+            next
+        }
+        notifyDataMutated()
+        return updated
+    }
+
+    suspend fun setAccountArchived(accountId: String, archived: Boolean): AccountEntity {
+        val updated = db.withTransaction {
+            val existing = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
+            val next = existing.copy(
+                isArchived = archived,
+                isActive = if (archived) false else true,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertAccount(next)
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = if (archived) "ACCOUNT_ARCHIVE" else "ACCOUNT_UNARCHIVE",
+                    entityId = accountId,
+                    summary = "${if (archived) "Arsipkan" else "Aktifkan kembali"} akun ${existing.name}",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+            next
+        }
+        notifyDataMutated()
+        return updated
+    }
+
+    // M04: Categories
+    suspend fun saveCategory(category: CategoryEntity): CategoryEntity {
+        val saved = db.withTransaction {
+            require(category.name.isNotBlank()) { "Nama kategori wajib diisi." }
+            val clean = category.copy(name = category.name.trim())
+            dao.upsertCategory(clean)
+            clean
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    // M05: Budgets
+    suspend fun saveBudget(budget: BudgetEntity): BudgetEntity {
+        val saved = db.withTransaction {
+            require(budget.name.isNotBlank()) { "Nama anggaran wajib diisi." }
+            require(budget.limitAmount > 0L) { "Batas anggaran harus lebih dari Rp0." }
+            val clean = budget.copy(name = budget.name.trim(), updatedAt = System.currentTimeMillis())
+            dao.upsertBudget(clean)
+            clean
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    suspend fun deleteBudget(budgetId: String) {
+        db.withTransaction {
+            dao.deleteBudgetById(budgetId)
+        }
+        notifyDataMutated()
+    }
+
+    // M06: Savings Goals (virtual memo vs real transfer)
+    suspend fun saveSavingsGoal(goal: SavingsGoalEntity): SavingsGoalEntity {
+        val saved = db.withTransaction {
+            require(goal.name.isNotBlank()) { "Nama target tabungan wajib diisi." }
+            require(goal.targetAmount > 0L) { "Target nominal tabungan harus lebih dari Rp0." }
+            val clean = goal.copy(
+                name = goal.name.trim(),
+                isCompleted = goal.currentAmount >= goal.targetAmount,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertSavingsGoal(clean)
+            clean
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    suspend fun contributeToSavingsGoal(
+        goalId: String,
+        amount: Long,
+        sourceAccountId: String,
+        destinationAccountId: String? = null,
+        isVirtualAllocation: Boolean = true,
+        isWithdrawal: Boolean = false,
+        notes: String = "",
+        dateMillis: Long = System.currentTimeMillis()
+    ): TransactionEntity {
+        val savedTx = db.withTransaction {
+            require(amount > 0L) { "Nominal kontribusi harus lebih dari Rp0." }
+            val goal = requireNotNull(dao.getSavingsGoalById(goalId)) { "Target tabungan tidak ditemukan." }
+            val sourceAccount = requireNotNull(dao.getAccountById(sourceAccountId)) { "Akun sumber tidak ditemukan." }
+            require(sourceAccount.isActive && !sourceAccount.isArchived) {
+                "Akun '${sourceAccount.name}' tidak aktif atau sudah diarsipkan."
+            }
+            if (isWithdrawal) {
+                require(amount <= goal.currentAmount) {
+                    "Penarikan ($amount) melebihi saldo tabungan saat ini (${goal.currentAmount})."
+                }
+            }
+
+            val txType = if (isVirtualAllocation) TransactionType.SAVINGS_ALLOCATION else TransactionType.SAVINGS_TRANSFER
+            if (txType == TransactionType.SAVINGS_TRANSFER) {
+                val destId = requireNotNull(destinationAccountId) { "Akun tujuan tabungan wajib diisi." }
+                require(destId != sourceAccountId) { "Akun tujuan transfer tabungan harus berbeda dari akun sumber." }
+                val destAcc = requireNotNull(dao.getAccountById(destId)) { "Akun tujuan tabungan tidak ditemukan." }
+                require(destAcc.isActive && !destAcc.isArchived) {
+                    "Akun tujuan '${destAcc.name}' tidak aktif atau sudah diarsipkan."
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            val txId = "tx-${UUID.randomUUID().toString().take(8)}"
+            val tx = TransactionEntity(
+                id = txId,
+                type = txType,
+                status = TransactionStatus.POSTED,
+                amount = amount,
+                accountId = sourceAccountId,
+                destinationAccountId = if (txType == TransactionType.SAVINGS_TRANSFER) destinationAccountId else null,
+                savingsGoalId = goal.id,
+                sourceName = goal.name,
+                description = "${if (isWithdrawal) "Penarikan" else "Setoran"} Tabungan: ${goal.name}",
+                notes = notes.trim(),
+                dateMillis = dateMillis,
+                postingKey = "sav:$txId",
+                createdAt = now,
+                updatedAt = now
+            )
+            dao.insertTransaction(tx)
+            val entries = FinancialEngine.buildLedgerEntries(tx)
+            dao.insertLedgerEntries(entries)
+
+            if (txType == TransactionType.SAVINGS_TRANSFER) {
+                val newSrcBal = syncAccountBalance(sourceAccountId)
+                require(sourceAccount.allowOverdraft || newSrcBal >= 0L) {
+                    "Saldo akun '${sourceAccount.name}' tidak mencukupi (overdraft dinonaktifkan)."
+                }
+                destinationAccountId?.let { syncAccountBalance(it) }
+            }
+
+            val nextAmount = if (isWithdrawal) goal.currentAmount - amount else goal.currentAmount + amount
+            dao.upsertSavingsGoal(
+                goal.copy(
+                    currentAmount = nextAmount.coerceAtLeast(0L),
+                    isCompleted = nextAmount >= goal.targetAmount,
+                    updatedAt = now
+                )
+            )
+            dao.insertSavingsContribution(
+                SavingsContributionEntity(
+                    id = "savc-${UUID.randomUUID().toString().take(8)}",
+                    goalId = goal.id,
+                    transactionId = txId,
+                    kind = if (isWithdrawal) "WITHDRAWAL" else "CONTRIBUTION",
+                    mode = if (isVirtualAllocation) "VIRTUAL_ALLOCATION" else "ACCOUNT_TRANSFER",
+                    amount = amount,
+                    sourceAccountId = sourceAccountId,
+                    destinationAccountId = destinationAccountId,
+                    notes = notes.trim(),
+                    dateMillis = dateMillis,
+                    createdAt = now
+                )
+            )
+            dao.markNetWorthSnapshotsStaleSince(dateMillis)
+            tx
+        }
+        notifyDataMutated()
+        return savedTx
+    }
+
+    // M07: Debts & Receivables (strict principal vs interest separation)
+    suspend fun createDebt(
+        direction: DebtDirection,
+        counterpartyName: String,
+        principalAmount: Long,
+        accountId: String,
+        annualInterestRateBps: Long = 0L,
+        minimumMonthlyPayment: Long? = null,
+        payoffPriorityOrder: Int = 1,
+        dueDateMillis: Long? = null,
+        notes: String = "",
+        counterpartyContact: String = "",
+        recordInitialCashMovement: Boolean = true,
+        dateMillis: Long = System.currentTimeMillis()
+    ): DebtEntity {
+        val created = db.withTransaction {
+            require(counterpartyName.isNotBlank()) { "Nama pihak terkait wajib diisi." }
+            require(principalAmount > 0L) { "Pokok utang/piutang harus lebih dari Rp0." }
+            val acc = requireNotNull(dao.getAccountById(accountId)) { "Akun kas terkait tidak ditemukan." }
+            require(acc.isActive && !acc.isArchived) {
+                "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
+            }
+            val now = System.currentTimeMillis()
+            val debtId = "debt-${UUID.randomUUID().toString().take(8)}"
+            val debt = DebtEntity(
+                id = debtId,
+                direction = direction,
+                counterpartyName = counterpartyName.trim(),
+                counterpartyContact = counterpartyContact.trim(),
+                principalAmount = principalAmount,
+                paidPrincipalAmount = 0L,
+                interestPaidOrReceived = 0L,
+                annualInterestRateBps = annualInterestRateBps.coerceAtLeast(0L),
+                minimumMonthlyPayment = minimumMonthlyPayment?.takeIf { it > 0L },
+                payoffPriorityOrder = payoffPriorityOrder.coerceAtLeast(1),
+                accountId = accountId,
+                dueDateMillis = dueDateMillis,
+                notes = notes.trim(),
+                isSettled = false,
+                createdAt = now,
+                updatedAt = now
+            )
+            dao.upsertDebt(debt)
+            if (recordInitialCashMovement) {
+                val txId = "tx-${UUID.randomUUID().toString().take(8)}"
+                val txType = if (direction == DebtDirection.BORROWED) TransactionType.DEBT_BORROW else TransactionType.DEBT_LEND
+                val tx = TransactionEntity(
+                    id = txId,
+                    type = txType,
+                    status = TransactionStatus.POSTED,
+                    amount = principalAmount,
+                    accountId = accountId,
+                    debtId = debtId,
+                    sourceName = counterpartyName.trim(),
+                    description = if (direction == DebtDirection.BORROWED) "Pinjaman diterima: ${counterpartyName.trim()}"
+                    else "Piutang diberikan: ${counterpartyName.trim()}",
+                    notes = notes.trim(),
+                    dateMillis = dateMillis,
+                    postingKey = "debtinit:$debtId",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                dao.insertTransaction(tx)
+                dao.insertLedgerEntries(FinancialEngine.buildLedgerEntries(tx))
+                val newBal = syncAccountBalance(accountId)
+                if (direction == DebtDirection.LENT) {
+                    require(acc.allowOverdraft || newBal >= 0L) {
+                        "Saldo akun '${acc.name}' tidak mencukupi untuk pemberian piutang."
+                    }
+                }
+            }
+            dao.markNetWorthSnapshotsStaleSince(dateMillis)
+            debt
+        }
+        notifyDataMutated()
+        return created
+    }
+
+    suspend fun recordDebtPayment(
+        debtId: String,
+        principalPayment: Long,
+        interestPayment: Long = 0L,
+        accountId: String? = null,
+        notes: String = "",
+        dateMillis: Long = System.currentTimeMillis()
+    ): DebtPaymentEntity {
+        val payment = db.withTransaction {
+            require(principalPayment >= 0L && interestPayment >= 0L) { "Nominal cicilan tidak boleh negatif." }
+            require(principalPayment + interestPayment > 0L) { "Total pembayaran pokok/bunga harus lebih dari Rp0." }
+            val debt = requireNotNull(dao.getDebtById(debtId)) { "Data utang/piutang tidak ditemukan." }
+            val remainingPrincipal = (debt.principalAmount - debt.paidPrincipalAmount).coerceAtLeast(0L)
+            require(principalPayment <= remainingPrincipal) {
+                "Pembayaran pokok ($principalPayment) melebihi sisa pokok ($remainingPrincipal)."
+            }
+            val resolvedAccountId = accountId ?: debt.accountId
+            val acc = requireNotNull(dao.getAccountById(resolvedAccountId)) { "Akun pembayaran tidak ditemukan." }
+            require(acc.isActive && !acc.isArchived) {
+                "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
+            }
+
+            val now = System.currentTimeMillis()
+            var principalTxId: String? = null
+            var interestTxId: String? = null
+
+            if (principalPayment > 0L) {
+                val pTxId = "tx-${UUID.randomUUID().toString().take(8)}"
+                val pType = if (debt.direction == DebtDirection.BORROWED) {
+                    TransactionType.DEBT_REPAY_PRINCIPAL
+                } else {
+                    TransactionType.RECEIVABLE_REPAY_PRINCIPAL
+                }
+                val pTx = TransactionEntity(
+                    id = pTxId,
+                    type = pType,
+                    status = TransactionStatus.POSTED,
+                    amount = principalPayment,
+                    accountId = resolvedAccountId,
+                    debtId = debt.id,
+                    sourceName = debt.counterpartyName,
+                    description = if (debt.direction == DebtDirection.BORROWED) "Cicilan pokok utang: ${debt.counterpartyName}"
+                    else "Pelunasan pokok piutang: ${debt.counterpartyName}",
+                    notes = notes.trim(),
+                    dateMillis = dateMillis,
+                    postingKey = "debtp:$pTxId",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                dao.insertTransaction(pTx)
+                dao.insertLedgerEntries(FinancialEngine.buildLedgerEntries(pTx))
+                principalTxId = pTxId
+            }
+
+            if (interestPayment > 0L) {
+                val iTxId = "tx-${UUID.randomUUID().toString().take(8)}"
+                val iType = if (debt.direction == DebtDirection.BORROWED) {
+                    TransactionType.DEBT_INTEREST_PAID
+                } else {
+                    TransactionType.RECEIVABLE_INTEREST_RECEIVED
+                }
+                val iTx = TransactionEntity(
+                    id = iTxId,
+                    type = iType,
+                    status = TransactionStatus.POSTED,
+                    amount = interestPayment,
+                    accountId = resolvedAccountId,
+                    categoryId = if (debt.direction == DebtDirection.BORROWED) "cat-exp-bills" else "cat-inc-other",
+                    debtId = debt.id,
+                    sourceName = debt.counterpartyName,
+                    description = if (debt.direction == DebtDirection.BORROWED) "Bunga/biaya utang: ${debt.counterpartyName}"
+                    else "Bunga piutang diterima: ${debt.counterpartyName}",
+                    notes = notes.trim(),
+                    dateMillis = dateMillis,
+                    postingKey = "debti:$iTxId",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                dao.insertTransaction(iTx)
+                dao.insertLedgerEntries(FinancialEngine.buildLedgerEntries(iTx))
+                interestTxId = iTxId
+            }
+
+            val newBal = syncAccountBalance(resolvedAccountId)
+            if (debt.direction == DebtDirection.BORROWED) {
+                require(acc.allowOverdraft || newBal >= 0L) {
+                    "Saldo akun '${acc.name}' tidak mencukupi untuk pembayaran utang."
+                }
+            }
+
+            val newPaidPrincipal = debt.paidPrincipalAmount + principalPayment
+            val newInterestTotal = debt.interestPaidOrReceived + interestPayment
+            val settled = newPaidPrincipal >= debt.principalAmount
+            dao.upsertDebt(
+                debt.copy(
+                    paidPrincipalAmount = newPaidPrincipal,
+                    interestPaidOrReceived = newInterestTotal,
+                    isSettled = settled,
+                    updatedAt = now
+                )
+            )
+            val dp = DebtPaymentEntity(
+                id = "dp-${UUID.randomUUID().toString().take(8)}",
+                debtId = debt.id,
+                principalAmount = principalPayment,
+                interestAmount = interestPayment,
+                accountId = resolvedAccountId,
+                principalTransactionId = principalTxId,
+                interestTransactionId = interestTxId,
+                notes = notes.trim(),
+                dateMillis = dateMillis,
+                createdAt = now
+            )
+            dao.insertDebtPayment(dp)
+            dao.markNetWorthSnapshotsStaleSince(dateMillis)
+            dp
+        }
+        notifyDataMutated()
+        return payment
+    }
+
+    // M02/M13: Recurring transactions & idempotent scheduler execution
+    suspend fun saveRecurringTransaction(rec: RecurringTransactionEntity): RecurringTransactionEntity {
+        val saved = db.withTransaction {
+            require(rec.title.isNotBlank()) { "Judul transaksi berulang wajib diisi." }
+            require(rec.amount > 0L) { "Nominal transaksi berulang harus lebih dari Rp0." }
+            val acc = requireNotNull(dao.getAccountById(rec.accountId)) { "Akun tidak ditemukan." }
+            require(acc.isActive && !acc.isArchived) {
+                "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
+            }
+            if (rec.type == TransactionType.TRANSFER || rec.type == TransactionType.SAVINGS_TRANSFER) {
+                val destId = requireNotNull(rec.destinationAccountId) { "Akun tujuan wajib diisi." }
+                require(destId != rec.accountId) { "Akun tujuan transfer harus berbeda dari akun sumber." }
+                val dest = requireNotNull(dao.getAccountById(destId)) { "Akun tujuan tidak ditemukan." }
+                require(dest.isActive && !dest.isArchived) { "Akun tujuan '${dest.name}' tidak aktif atau diarsipkan." }
+            }
+            dao.upsertRecurring(rec)
+            rec
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    suspend fun processDueRecurringTransactions(nowMillis: Long = System.currentTimeMillis()): RecurringProcessingResult {
+        var processed = 0
+        var skipped = 0
+        val failed = mutableListOf<String>()
+
+        val activeList = dao.getActiveRecurring().filter { it.nextRunMillis <= nowMillis }
+        for (rec in activeList) {
+            val res = runCatchingCancellable {
+                db.withTransaction {
+                    val current = dao.getRecurringById(rec.id) ?: return@withTransaction false
+                    if (!current.isActive || current.nextRunMillis > nowMillis) return@withTransaction false
+                    val anchorDay = Instant.ofEpochMilli(current.createdAt)
+                        .atZone(PlanningEngine.jakartaZone())
+                        .dayOfMonth
+                    val periodKey = PlanningEngine.computeRecurringPeriodKey(current.nextRunMillis, current.frequency)
+                    val postingKey = "rec:${current.id}:$periodKey"
+                    val nextMillis = PlanningEngine.computeNextRecurringMillis(
+                        currentMillis = current.nextRunMillis,
+                        frequency = current.frequency,
+                        customDays = current.customIntervalDays,
+                        anchorDayOfMonth = anchorDay
+                    )
+
+                    if (current.lastRunPeriodKey == periodKey || dao.getActiveTransactionByPostingKey(postingKey) != null) {
+                        dao.upsertRecurring(current.copy(nextRunMillis = nextMillis))
+                        return@withTransaction false
+                    }
+
+                    val acc = requireNotNull(dao.getAccountById(current.accountId)) { "Akun sumber tidak ditemukan." }
+                    require(acc.isActive && !acc.isArchived) { "Akun '${acc.name}' tidak aktif." }
+                    if (current.type == TransactionType.TRANSFER || current.type == TransactionType.SAVINGS_TRANSFER) {
+                        val destId = requireNotNull(current.destinationAccountId)
+                        val dest = requireNotNull(dao.getAccountById(destId)) { "Akun tujuan tidak ditemukan." }
+                        require(dest.isActive && !dest.isArchived) { "Akun tujuan '${dest.name}' tidak aktif." }
+                    }
+
+                    val txId = "tx-${UUID.randomUUID().toString().take(8)}"
+                    val tx = TransactionEntity(
+                        id = txId,
+                        type = current.type,
+                        status = TransactionStatus.POSTED,
+                        amount = current.amount,
+                        accountId = current.accountId,
+                        destinationAccountId = current.destinationAccountId,
+                        categoryId = current.categoryId,
+                        sourceName = "Jadwal Berulang",
+                        description = current.title,
+                        notes = current.notes,
+                        dateMillis = current.nextRunMillis,
+                        recurringId = current.id,
+                        postingKey = postingKey,
+                        createdAt = nowMillis,
+                        updatedAt = nowMillis
+                    )
+                    dao.insertTransaction(tx)
+                    val entries = FinancialEngine.buildLedgerEntries(tx)
+                    dao.insertLedgerEntries(entries)
+                    val newBal = syncAccountBalance(current.accountId)
+                    val cashDelta = computeCashDelta(current.accountId, entries)
+                    if (cashDelta < 0L) {
+                        require(acc.allowOverdraft || newBal >= 0L) {
+                            "Saldo akun '${acc.name}' tidak mencukupi untuk jadwal '${current.title}'."
+                        }
+                    }
+                    current.destinationAccountId?.let { syncAccountBalance(it) }
+                    dao.upsertRecurring(current.copy(nextRunMillis = nextMillis, lastRunPeriodKey = periodKey))
+                    dao.markNetWorthSnapshotsStaleSince(current.nextRunMillis)
+                    true
+                }
+            }
+            if (res.isSuccess) {
+                if (res.getOrDefault(false)) processed++ else skipped++
+            } else {
+                failed += rec.id
+            }
+        }
+        if (processed > 0) notifyDataMutated()
+        return RecurringProcessingResult(processed, skipped, failed)
+    }
+
+    // M17 & M18: Calendar custom events & Emergency Fund Config
+    suspend fun saveCalendarCustomEvent(event: CalendarCustomEventEntity): CalendarCustomEventEntity {
+        val saved = db.withTransaction {
+            require(event.title.isNotBlank()) { "Judul agenda kalender wajib diisi." }
+            dao.upsertCalendarCustomEvent(event.copy(title = event.title.trim()))
+            event
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    suspend fun deleteCalendarCustomEvent(eventId: String) {
+        db.withTransaction { dao.deleteCalendarCustomEventById(eventId) }
+        notifyDataMutated()
+    }
+
+    suspend fun updateEmergencyFundConfig(
+        targetMonths: Int,
+        linkedGoalId: String?,
+        essentialCategoryIdsCsv: String,
+        monthlyTargetContribution: Long?
+    ): EmergencyFundConfigEntity {
+        val updated = db.withTransaction {
+            val cfg = EmergencyFundConfigEntity(
+                id = "singleton",
+                targetMonths = targetMonths.coerceIn(1, 36),
+                linkedGoalId = linkedGoalId?.takeIf { it.isNotBlank() },
+                essentialCategoryIdsCsv = essentialCategoryIdsCsv,
+                monthlyTargetContribution = monthlyTargetContribution?.takeIf { it > 0L },
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.saveEmergencyFundConfig(cfg)
+            cfg
+        }
+        notifyDataMutated()
+        return updated
+    }
+
+    // M10: Atomic import commit from validated TabularImportEngine drafts
+    suspend fun commitImportedTransactions(
+        drafts: List<ImportedTransactionDraft>,
+        targetAccountId: String,
+        skipDuplicates: Boolean = true
+    ): Int {
+        val rowsToImport = if (skipDuplicates) drafts.filterNot { it.isDuplicate } else drafts
+        if (rowsToImport.isEmpty()) return 0
+
+        val committedCount = db.withTransaction {
+            val account = requireNotNull(dao.getAccountById(targetAccountId)) {
+                "Akun tujuan impor tidak ditemukan."
+            }
+            require(account.isActive && !account.isArchived) {
+                "Akun '${account.name}' tidak aktif atau sudah diarsipkan."
+            }
+            var earliestDate = Long.MAX_VALUE
+            val now = System.currentTimeMillis()
+            for (d in rowsToImport) {
+                require(d.amount > 0L) { "Nominal impor baris #${d.rowNumber} harus lebih dari Rp0." }
+                require(d.description.isNotBlank()) { "Deskripsi impor baris #${d.rowNumber} wajib diisi." }
+                if (d.dateMillis < earliestDate) earliestDate = d.dateMillis
+                val txId = "tx-${UUID.randomUUID().toString().take(8)}"
+                val tx = TransactionEntity(
+                    id = txId,
+                    type = d.type,
+                    status = TransactionStatus.POSTED,
+                    amount = d.amount,
+                    accountId = targetAccountId,
+                    categoryId = d.categoryId ?: if (d.type == TransactionType.INCOME) "cat-inc-other" else "cat-exp-other",
+                    sourceName = "Impor Tabular",
+                    description = d.description,
+                    notes = d.notes,
+                    dateMillis = d.dateMillis,
+                    postingKey = "imp:$txId:${d.rowNumber}",
+                    createdAt = now,
+                    updatedAt = now
+                )
+                dao.insertTransaction(tx)
+                dao.insertLedgerEntries(FinancialEngine.buildLedgerEntries(tx))
+            }
+            val newBal = syncAccountBalance(targetAccountId)
+            require(account.allowOverdraft || newBal >= 0L) {
+                "Impor ditolak: saldo akhir akun '${account.name}' akan menjadi negatif (overdraft dinonaktifkan)."
+            }
+            if (earliestDate != Long.MAX_VALUE) {
+                dao.markNetWorthSnapshotsStaleSince(earliestDate)
+            }
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = "TX_IMPORT",
+                    entityId = targetAccountId,
+                    summary = "Impor ${rowsToImport.size} transaksi ke ${account.name}",
+                    timestamp = now
+                )
+            )
+            rowsToImport.size
+        }
+        notifyDataMutated()
+        return committedCount
+    }
+
+    // M11: Full Backup Export (single consistent Room snapshot) & Pre-Validated Atomic Restore
+    suspend fun buildBackupEnvelope(passphrase: String? = null): BackupExportResult {
+        val now = System.currentTimeMillis()
+        val payload = db.withTransaction {
+            val allAccounts = dao.getAllAccounts()
+            val accounts = allAccounts.filterNot { it.isDemo }
+            val demoAccountIds = allAccounts.filter { it.isDemo }.mapTo(HashSet()) { it.id }
+
+            val transactions = dao.getAllTransactions().filterNot { it.isDemo || it.accountId in demoAccountIds }
+            val txIds = transactions.mapTo(HashSet()) { it.id }
+            val ledgerEntries = dao.getAllLedgerEntries().filter { it.transactionId in txIds }
+            val attachments = dao.getAllAttachments().filter { it.transactionId in txIds }
+
+            val budgets = dao.getAllBudgets().filterNot { it.isDemo }
+            val budgetIds = budgets.mapTo(HashSet()) { it.id }
+            val budgetPeriods = dao.getAllBudgetPeriods().filter { it.budgetId in budgetIds }
+
+            val savingsGoals = dao.getAllSavingsGoals().filterNot { it.isDemo }
+            val goalIds = savingsGoals.mapTo(HashSet()) { it.id }
+            val savingsContributions = dao.getAllSavingsContributions()
+                .filter { !it.isDemo && it.goalId in goalIds }
+
+            val debts = dao.getAllDebts().filterNot { it.isDemo || it.accountId in demoAccountIds }
+            val debtIds = debts.mapTo(HashSet()) { it.id }
+            val debtPayments = dao.getAllDebtPayments()
+                .filter { !it.isDemo && it.debtId in debtIds && it.accountId !in demoAccountIds }
+
+            val subs = dao.getAllSubscriptions().filterNot { it.isDemo || it.accountId in demoAccountIds }
+            val subIds = subs.mapTo(HashSet()) { it.id }
+
+            val recurring = dao.getAllRecurringTransactions()
+                .filterNot { it.isDemo || it.accountId in demoAccountIds }
+            val reminders = dao.getAllReminders().filterNot { it.isDemo }
+            val calendarEvents = dao.getAllCalendarCustomEvents().filterNot { it.isDemo }
+            val netWorthSnaps = dao.getAllNetWorthSnapshots().filterNot { it.isDemo }
+            val auditLogs = dao.getAllAuditLogs()
+            val settings = dao.getSettings()
+            val efConfig = dao.getEmergencyFundConfig()
+
+            FinoraBackupPayload(
+                schemaVersion = 3,
+                exportedAt = now,
+                accounts = accounts.map {
+                    BackupAccountDto(it.id, it.name, it.type, it.openingBalance, it.cachedBalance, it.currency, it.description, it.icon, it.colorHex, it.isActive, it.isArchived, it.allowOverdraft, false, it.createdAt, it.updatedAt)
+                },
+                categories = dao.getAllCategories().map {
+                    BackupCategoryDto(it.id, it.name, it.kind, it.parentId, it.icon, it.colorHex, it.isDefault, it.isArchived, it.createdAt)
+                },
+                transactions = transactions.map {
+                    BackupTransactionDto(it.id, it.type, it.status, it.amount, it.adjustmentSign, it.accountId, it.destinationAccountId, it.categoryId, it.subcategoryId, it.debtId, it.savingsGoalId, it.parentTransactionId, it.subscriptionBillId, it.sourceName, it.description, it.notes, it.dateMillis, it.attachmentId, it.recurringId, it.postingKey, it.reconciledAt, false, it.createdAt, it.updatedAt)
+                },
+                ledgerEntries = ledgerEntries.map {
+                    BackupLedgerEntryDto(it.id, it.transactionId, it.postingKey, it.side, it.kind, it.accountId, it.debtId, it.savingsGoalId, it.categoryId, it.amount, it.dateMillis, it.isReversed, it.reversedByTxId, it.createdAt)
+                },
+                budgets = budgets.map {
+                    BackupBudgetDto(it.id, it.name, it.categoryId, it.periodType, it.limitAmount, it.startDateMillis, it.endDateMillis, it.warningThresholdsCsv, it.isActive, false, it.createdAt, it.updatedAt)
+                },
+                budgetPeriods = budgetPeriods.map {
+                    BackupBudgetPeriodDto(it.id, it.budgetId, it.periodKey, it.limitAmount, it.spentAmount, it.updatedAt)
+                },
+                savingsGoals = savingsGoals.map {
+                    BackupSavingsGoalDto(it.id, it.name, it.category, it.targetAmount, it.currentAmount, it.linkedAccountId, it.targetDateMillis, it.isVirtualAllocation, it.notes, it.colorHex, it.isCompleted, false, it.createdAt, it.updatedAt)
+                },
+                savingsContributions = savingsContributions.map {
+                    BackupSavingsContributionDto(it.id, it.goalId, it.transactionId, it.kind, it.mode, it.amount, it.sourceAccountId, it.destinationAccountId, it.notes, it.dateMillis, false, it.createdAt)
+                },
+                debts = debts.map {
+                    BackupDebtDto(it.id, it.direction, it.counterpartyName, it.counterpartyContact, it.principalAmount, it.paidPrincipalAmount, it.interestPaidOrReceived, it.annualInterestRateBps, it.minimumMonthlyPayment, it.payoffPriorityOrder, it.accountId, it.dueDateMillis, it.installmentCount, it.notes, it.isSettled, false, it.createdAt, it.updatedAt)
+                },
+                debtPayments = debtPayments.map {
+                    BackupDebtPaymentDto(it.id, it.debtId, it.principalAmount, it.interestAmount, it.accountId, it.principalTransactionId, it.interestTransactionId, it.notes, it.dateMillis, false, it.createdAt)
+                },
+                recurringTransactions = recurring.map {
+                    BackupRecurringDto(it.id, it.title, it.type, it.amount, it.accountId, it.destinationAccountId, it.categoryId, it.frequency, it.customIntervalDays, it.nextRunMillis, it.lastRunPeriodKey, it.isActive, it.notes, false, it.createdAt)
+                },
+                reminders = reminders.map {
+                    BackupReminderDto(it.id, it.title, it.kind, it.dueDateMillis, it.amount, it.relatedId, it.isCompleted, it.isEnabled, false, it.createdAt)
+                },
+                subscriptions = subs.map {
+                    BackupSubscriptionDto(it.id, it.name, it.kind, it.amount, it.cycle, it.customIntervalDays, it.accountId, it.categoryId, it.nextDueMillis, it.reminderDaysBefore, it.lastPaidCycleKey, it.isAutoReminderEnabled, it.isActive, it.notes, false, it.createdAt, it.updatedAt)
+                },
+                subscriptionPriceHistory = dao.getAllSubscriptionPriceHistory().filter { it.subscriptionId in subIds }.map {
+                    BackupSubscriptionPriceHistoryDto(it.id, it.subscriptionId, it.oldAmount, it.newAmount, it.effectiveAt, it.reason)
+                },
+                subscriptionPayments = dao.getAllSubscriptionPayments().filter { it.subscriptionId in subIds }.map {
+                    BackupSubscriptionPaymentDto(it.id, it.subscriptionId, it.cycleKey, it.amount, it.transactionId, it.accountId, it.paidAt)
+                },
+                calendarCustomEvents = calendarEvents.map {
+                    BackupCalendarEventDto(it.id, it.title, it.dateMillis, it.amount, it.kind, it.notes, it.isCompleted, false, it.createdAt)
+                },
+                emergencyFundConfig = efConfig?.let {
+                    BackupEmergencyFundConfigDto(it.id, it.targetMonths, it.linkedGoalId, it.essentialCategoryIdsCsv, it.monthlyTargetContribution, it.updatedAt)
+                },
+                netWorthSnapshots = netWorthSnaps.map {
+                    BackupNetWorthSnapshotDto(it.id, it.periodKey, it.timestamp, it.totalCash, it.totalReceivables, it.totalAssets, it.totalLiabilities, it.netWorth, it.kind, it.isStale, false)
+                },
+                attachments = attachments.map {
+                    BackupAttachmentDto(it.id, it.transactionId, it.fileName, it.mimeType, it.sizeBytes, it.localUri, it.createdAt)
+                },
+                auditLogs = auditLogs.map {
+                    BackupAuditLogDto(it.id, it.action, it.entityId, it.summary, it.timestamp)
+                },
+                settings = settings?.let {
+                    BackupSettingsDto(it.hasCompletedOnboarding, it.themeMode, it.dateFormat, it.firstDayOfWeek, it.defaultAccountId, it.hideAmounts, it.screenshotPrivacyEnabled, it.notificationsEnabled, it.scheduledBackupEnabled, it.scheduledBackupTreeUri)
+                }
+            )
+        }
+
+        val payloadJson = FinoraBackupCodec.encodePayload(payload)
+        val checksum = BackupCryptoManager.sha256Hex(payloadJson.toByteArray(Charsets.UTF_8))
+        val envelope = BackupCryptoManager.createEnvelope(payloadJson, passphrase)
+        val recordCount = payload.accounts.size + payload.transactions.size + payload.subscriptions.size +
+            payload.debts.size + payload.savingsGoals.size
+        return BackupExportResult(
+            envelopeJson = envelope,
+            checksumSha256 = checksum,
+            recordCount = recordCount,
+            encrypted = !passphrase.isNullOrBlank()
+        )
+    }
+
+    suspend fun recordBackupMetadata(
+        fileName: String,
+        status: String,
+        checksumSha256: String,
+        recordCount: Int,
+        encrypted: Boolean,
+        notes: String
+    ) {
+        dao.insertBackupMetadata(
+            BackupMetadataEntity(
+                id = "bkp-${UUID.randomUUID().toString().take(8)}",
+                fileName = fileName,
+                createdAt = System.currentTimeMillis(),
+                encrypted = encrypted,
+                checksumSha256 = checksumSha256,
+                schemaVersion = 3,
+                recordCount = recordCount,
+                status = status,
+                notes = notes
+            )
+        )
+    }
+
+    suspend fun exportBackupEnvelope(passphrase: String? = null, fileName: String = "manual-backup.finora.json"): BackupExportResult {
+        val result = buildBackupEnvelope(passphrase)
+        recordBackupMetadata(
+            fileName = fileName,
+            status = "SUCCESS",
+            checksumSha256 = result.checksumSha256,
+            recordCount = result.recordCount,
+            encrypted = result.encrypted,
+            notes = "Cadangan terverifikasi SHA-256"
+        )
+        return result
+    }
+
+    /**
+     * Validates decryption, SHA-256 checksum, schema compatibility, and ledger reconciliation
+     * BEFORE touching existing Room tables. Any failure aborts cleanly without data loss.
+     */
+    suspend fun restoreBackupEnvelope(
+        rawEnvelopeJson: String,
+        passphrase: String? = null,
+        confirmReplaceExisting: Boolean
+    ): Result<BackupRestoreResult> {
+        val result = runCatchingCancellable {
+            require(confirmReplaceExisting) {
+                "Konfirmasi eksplisit diperlukan sebelum mengganti data yang ada."
+            }
+            val plainPayload = BackupCryptoManager.validateAndDecrypt(rawEnvelopeJson, passphrase).getOrThrow()
+            val decoded = FinoraBackupCodec.decodeAndValidate(plainPayload).getOrThrow()
+
+            db.withTransaction {
+                val existingSettings = dao.getSettings()
+                dao.deleteAllLedgerEntries()
+                dao.deleteAllAttachments()
+                dao.deleteAllSubscriptionPayments()
+                dao.deleteAllSubscriptionPriceHistory()
+                dao.deleteAllSubscriptions()
+                dao.deleteAllTransactions()
+                dao.deleteAllBudgetPeriods()
+                dao.deleteAllBudgets()
+                dao.deleteAllSavingsContributions()
+                dao.deleteAllSavingsGoals()
+                dao.deleteAllDebtPayments()
+                dao.deleteAllDebts()
+                dao.deleteAllRecurringTransactions()
+                dao.deleteAllReminders()
+                dao.deleteAllCalendarCustomEvents()
+                dao.deleteAllNetWorthSnapshots()
+                dao.deleteAllAuditLogs()
+                dao.deleteAllAccounts()
+                dao.deleteAllCategories()
+
+                val categoriesToInsert = decoded.categories.ifEmpty {
+                    DefaultSeedData.defaultCategories(System.currentTimeMillis())
+                }
+                dao.insertCategories(categoriesToInsert)
+                decoded.accounts.forEach { dao.insertAccountStrict(it) }
+                decoded.transactions.forEach { dao.insertTransaction(it) }
+                if (decoded.ledgerEntries.isNotEmpty()) {
+                    dao.insertLedgerEntries(decoded.ledgerEntries)
+                }
+                if (decoded.attachments.isNotEmpty()) {
+                    dao.insertAttachments(decoded.attachments)
+                }
+                decoded.budgets.forEach { dao.insertBudgetStrict(it) }
+                decoded.budgetPeriods.forEach { dao.upsertBudgetPeriod(it) }
+                decoded.savingsGoals.forEach { dao.insertSavingsGoalStrict(it) }
+                decoded.savingsContributions.forEach { dao.insertSavingsContribution(it) }
+                decoded.debts.forEach { dao.insertDebtStrict(it) }
+                decoded.debtPayments.forEach { dao.insertDebtPayment(it) }
+                decoded.recurringTransactions.forEach { dao.upsertRecurring(it) }
+                decoded.reminders.forEach { dao.upsertReminder(it) }
+                decoded.subscriptions.forEach { dao.insertSubscriptionStrict(it) }
+                decoded.subscriptionPriceHistory.forEach { dao.insertSubscriptionPriceHistory(it) }
+                decoded.subscriptionPayments.forEach { dao.insertSubscriptionPayment(it) }
+                decoded.calendarCustomEvents.forEach { dao.upsertCalendarCustomEvent(it) }
+                dao.saveEmergencyFundConfig(
+                    decoded.emergencyFundConfig ?: DefaultSeedData.defaultEmergencyFundConfig(System.currentTimeMillis())
+                )
+                decoded.netWorthSnapshots.forEach { dao.upsertNetWorthSnapshot(it) }
+                if (decoded.auditLogs.isNotEmpty()) {
+                    dao.insertAuditLogs(decoded.auditLogs)
+                }
+
+                val restoredSettings = (existingSettings ?: DefaultSeedData.defaultSettings()).let { base ->
+                    val s = decoded.settings
+                    if (s != null) {
+                        base.copy(
+                            hasCompletedOnboarding = s.hasCompletedOnboarding,
+                            themeMode = s.themeMode,
+                            dateFormat = s.dateFormat,
+                            firstDayOfWeek = s.firstDayOfWeek,
+                            defaultAccountId = s.defaultAccountId,
+                            hideAmounts = s.hideAmounts,
+                            screenshotPrivacyEnabled = s.screenshotPrivacyEnabled,
+                            notificationsEnabled = s.notificationsEnabled,
+                            scheduledBackupEnabled = s.scheduledBackupEnabled,
+                            scheduledBackupTreeUri = s.scheduledBackupTreeUri,
+                            demoDataActive = false,
+                            schemaVersion = 3
+                        )
+                    } else {
+                        base.copy(demoDataActive = false, schemaVersion = 3)
+                    }
+                }
+                dao.saveSettings(restoredSettings)
+                require(db.verifyDatabaseIntegrity()) { "PRAGMA integrity_check gagal setelah restore." }
+                dao.insertAuditLog(
+                    AuditLogEntity(
+                        id = "aud-${UUID.randomUUID().toString().take(8)}",
+                        action = "BACKUP_RESTORE",
+                        entityId = "singleton",
+                        summary = "Restore cadangan v${decoded.schemaVersion}: ${decoded.accounts.size} akun, ${decoded.transactions.size} transaksi",
+                        timestamp = System.currentTimeMillis()
+                    )
+                )
+            }
+
+            BackupRestoreResult(
+                schemaVersion = decoded.schemaVersion,
+                accountsRestored = decoded.accounts.size,
+                transactionsRestored = decoded.transactions.size,
+                subscriptionsRestored = decoded.subscriptions.size
+            )
+        }
+        if (result.isSuccess) notifyDataMutated()
+        return result
+    }
+
+    suspend fun clearDemoData() {
+        db.withTransaction {
+            dao.deleteDemoTransactions()
+            dao.deleteDemoSavingsContributions()
+            dao.deleteDemoSavingsGoals()
+            dao.deleteDemoDebtPayments()
+            dao.deleteDemoDebts()
+            dao.deleteDemoBudgets()
+            dao.deleteDemoRecurring()
+            dao.deleteDemoReminders()
+            dao.deleteDemoSubscriptions()
+            dao.deleteDemoCalendarEvents()
+            dao.deleteDemoNetWorthSnapshots()
+            dao.deleteDemoAccounts()
+            val cur = dao.getSettings() ?: DefaultSeedData.defaultSettings()
+            dao.saveSettings(cur.copy(demoDataActive = false))
+        }
+        notifyDataMutated()
     }
 
     suspend fun recordTransaction(tx: TransactionEntity): TransactionEntity {
@@ -596,11 +1495,12 @@ class FinoraRepository(
         return snap
     }
 
-    suspend fun runIntegrityAndReconciliation(): ReconciliationReport {
+    suspend fun runIntegrityAndReconciliation(): ReconciliationReport = db.withTransaction {
         val accounts = dao.getAllAccounts()
         val txs = dao.getAllTransactions()
         val entries = dao.getAllLedgerEntries()
-        return FinancialEngine.runReconciliationAudit(accounts, txs, entries)
+        val debts = dao.getAllDebts()
+        FinancialEngine.runReconciliationAudit(accounts, txs, entries, debts)
     }
 
     suspend fun recordAuditLog(action: String, entityId: String, summary: String) {
@@ -630,7 +1530,11 @@ class FinoraRepository(
         var delta = 0L
         for (le in entries) {
             if (!le.isReversed && le.kind == LedgerAccountKind.ASSET_CASH && le.accountId == accountId) {
-                delta += if (le.side == LedgerSide.DEBIT) le.amount else -le.amount
+                delta = if (le.side == LedgerSide.DEBIT) {
+                    FinancialEngine.safeAdd(delta, le.amount)
+                } else {
+                    FinancialEngine.safeSub(delta, le.amount)
+                }
             }
         }
         return delta
@@ -660,14 +1564,15 @@ class FinoraRepository(
         }
         val otherRefunds = dao.getActiveRefundsForParent(parent.id)
             .filter { refundId == null || it.id != refundId }
-            .sumOf { it.amount }
-        require(otherRefunds + refundAmount <= parent.amount) {
+            .fold(0L) { acc, r -> FinancialEngine.safeAdd(acc, r.amount) }
+        val totalWithNew = FinancialEngine.safeAdd(otherRefunds, refundAmount)
+        require(totalWithNew <= parent.amount) {
             "Total refund melebihi nominal transaksi asal."
         }
         return parent
     }
 
     private suspend fun notifyDataMutated() {
-        runCatching { onDataMutated?.invoke() }
+        runCatchingCancellable { onDataMutated?.invoke() }
     }
 }

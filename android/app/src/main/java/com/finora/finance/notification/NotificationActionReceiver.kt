@@ -9,8 +9,10 @@ import com.finora.finance.FinoraApp
 import com.finora.finance.MainActivity
 import com.finora.finance.data.local.AppSettingsEntity
 import com.finora.finance.data.repository.FinoraRepository
+import com.finora.finance.data.repository.runCatchingCancellable
 import com.finora.finance.widget.FinoraWidgetConstants
 import com.finora.finance.widget.FinoraWidgetUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,7 +97,7 @@ internal suspend fun executeNotificationActionWithGuard(
         if (guardState.mustDeferOrBlockImmediateExecution) {
             NotificationExecutionResult(NotificationActionOutcome.DEFERRED_PIN_LOCKED)
         } else {
-            val result = runCatching {
+            val result = runCatchingCancellable {
                 repo.markSubscriptionPaid(
                     subscriptionId = targetId,
                     fromNotificationAction = true,
@@ -118,7 +120,7 @@ internal suspend fun executeNotificationActionWithGuard(
         if (guardState.mustDeferOrBlockImmediateExecution) {
             NotificationExecutionResult(NotificationActionOutcome.DEFERRED_PIN_LOCKED)
         } else {
-            val result = runCatching {
+            val result = runCatchingCancellable {
                 repo.snoozeSubscriptionOrReminder(
                     targetKind = targetKind,
                     targetId = targetId,
@@ -296,7 +298,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val markRes = store.markCompleted(token)
                 if (markRes.isSuccess) {
                     if (notificationId >= 0) runCatching { notifMgr.cancel(notificationId) }
-                    runCatching { FinoraWidgetUpdater.updateAllWidgets(context) }
+                    runCatchingCancellable { FinoraWidgetUpdater.updateAllWidgets(context) }
                 }
             }
 
