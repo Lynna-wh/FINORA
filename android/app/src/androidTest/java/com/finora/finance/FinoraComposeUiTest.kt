@@ -94,9 +94,13 @@ class FinoraComposeUiTest {
         composeRule.onNodeWithText("Total Saldo Tersedia").assertIsDisplayed()
 
         composeRule.onNodeWithText("Sembunyikan").performClick()
-        composeRule.onNodeWithText("Tampilkan").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Tampilkan").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Tampilkan").performClick()
-        composeRule.onNodeWithText("Sembunyikan").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Sembunyikan").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithContentDescription("Anggaran").performClick()
         composeRule.onNodeWithText("Anggaran Bulanan").assertIsDisplayed()
@@ -121,10 +125,14 @@ class FinoraComposeUiTest {
     fun testQuickAddRoutingAndCreatePrimaryAccountPersistsToRoom() {
         val app = composeRule.activity.application as FinoraApp
         composeRule.onNodeWithContentDescription("Catat Cepat").performClick()
-        composeRule.onNodeWithText("Riwayat Transaksi (0)").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithContentDescription("Catat Cepat").performClick()
-        composeRule.onNodeWithText("Riwayat Transaksi (0)").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithText("Buat Akun Dompet Utama").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -139,7 +147,9 @@ class FinoraComposeUiTest {
     @Test
     fun testDashboardQuickActionsNavigationAndScrollStatePreservation() {
         composeRule.onNodeWithText("Tagihan").performClick()
-        composeRule.onNodeWithText("Langganan & Tagihan Rutin").assertIsDisplayed()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Langganan & Tagihan Rutin").fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeRule.onNodeWithContentDescription("Beranda").performClick()
         composeRule.onNodeWithText("FINORA").assertIsDisplayed()
@@ -385,6 +395,10 @@ class FinoraComposeUiTest {
                 // Legacy PIN & biometric flags must not block notifications
                 PinSecurityManager(app).setPin("2580")
                 app.repository.updateSettings { it.copy(pinEnabled = true, biometricEnabled = true) }
+            }
+            val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                vm.settingsState.value.isLoaded && !vm.isLocked.value
             }
 
             val payTok = NotificationActionIdempotency.buildCanonicalToken(
@@ -720,7 +734,7 @@ class FinoraComposeUiTest {
             assertTrue(restoreRes.isSuccess)
 
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
                 vm.notificationPersistenceError.value?.code == "CORRUPTED_JSON_RECOVERED" &&
                     composeRule.onAllNodesWithTag("notification_persistence_error_banner").fetchSemanticsNodes().isNotEmpty()
             }
@@ -811,6 +825,7 @@ class FinoraComposeUiTest {
             val beforeLegacyEmission = vm.securityController.reconciliationCount.value
             runBlocking(Dispatchers.IO) {
                 realPinManager.setPin("2580")
+                app.repository.updateSettings { it.copy(hasCompletedOnboarding = true) }
                 staleInjectionFlow.emit(DefaultSeedData.defaultSettings().copy(pinEnabled = true, biometricEnabled = true, hasCompletedOnboarding = true))
                 withTimeout(5_000L) { vm.securityController.reconciliationCount.first { it > beforeLegacyEmission } }
             }

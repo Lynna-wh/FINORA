@@ -248,6 +248,7 @@ class FinoraWidgetAndNotificationTest {
             // 2. Keystore throw or leftover Keystore PIN -> MUST NOT defer SNOOZE_REMINDER when PIN is deferred
             app.pinConfiguredChecker = { throw GeneralSecurityException("Keystore locked") }
             app.repository.updateSettings { it.copy(pinEnabled = false) }
+            val dueBeforeSnooze = app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis
             receiver.handleBroadcastIntent(
                 app,
                 Intent(app, NotificationActionReceiver::class.java).apply {
@@ -258,7 +259,7 @@ class FinoraWidgetAndNotificationTest {
                 }
             )
             assertEquals(0, capturedIntents.size)
-            assertEquals(now + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
+            assertEquals(dueBeforeSnooze + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
 
             // 3. Settings null in DB -> fail-closed DB readiness still defers without mutating financial state or "_PIN" action
             PinSecurityManager(app).clearPin()
@@ -275,7 +276,7 @@ class FinoraWidgetAndNotificationTest {
             )
             assertEquals(1, capturedIntents.size)
             assertFalse(capturedIntents.last().action.orEmpty().endsWith("_PIN"))
-            assertEquals(now + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
+            assertEquals(dueBeforeSnooze + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
 
             // 4. ACTION_RECORD_PAYMENT launches MainActivity with context extras and never mutates balance
             app.settingsReader = { app.database.dao().getSettings() }

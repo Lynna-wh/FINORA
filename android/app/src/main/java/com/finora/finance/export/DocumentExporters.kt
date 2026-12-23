@@ -346,8 +346,14 @@ object XlsxImporter {
 
     fun parseWorkbook(input: InputStream): List<SheetData> {
         val xmlEntries = scanArchive(input)
+        require(xmlEntries.containsKey("xl/workbook.xml")) {
+            "Struktur workbook XLSX tidak ditemukan."
+        }
         val sharedStrings = xmlEntries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
         val sheetPaths = xmlEntries.keys.filter { it.startsWith("xl/worksheets/sheet") }.sorted()
+        require(sheetPaths.isNotEmpty()) {
+            "Workbook XLSX tidak memiliki lembar kerja."
+        }
         require(sheetPaths.size <= MAX_WORKSHEETS) {
             "Jumlah lembar kerja XLSX melebihi batas maksimum ($MAX_WORKSHEETS)."
         }
