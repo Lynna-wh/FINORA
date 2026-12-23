@@ -39,6 +39,12 @@ class FinoraRepository(
     fun observeCalendarCustomEvents() = dao.observeCalendarCustomEvents()
     fun observeEmergencyFundConfig() = dao.observeEmergencyFundConfig()
     fun observeNetWorthSnapshots() = dao.observeNetWorthSnapshots()
+    fun observeSavingsContributions() = dao.observeSavingsContributions()
+    fun observeDebtPayments() = dao.observeDebtPayments()
+    fun observeSubscriptionPriceHistory() = dao.observeSubscriptionPriceHistory()
+    fun observeSubscriptionPayments() = dao.observeSubscriptionPayments()
+    fun observeBackupMetadata() = dao.observeBackupMetadata()
+    fun observeAuditLogs() = dao.observeAuditLogs()
     fun observeSettings() = dao.observeSettings()
 
     /**
@@ -167,6 +173,36 @@ class FinoraRepository(
         return updated
     }
 
+    /**
+     * Deletes an account ONLY when no transactions, debts, subscriptions, recurring schedules,
+     * or savings contributions reference it. Otherwise rejects with a clear message instructing
+     * the user to archive it so historical double-entry ledgers are never orphaned.
+     */
+    suspend fun deleteAccountIfUnused(accountId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
+            val txCount = dao.countTransactionsForAccount(accountId)
+            val debtCount = dao.countDebtsForAccount(accountId)
+            val subCount = dao.countSubscriptionsForAccount(accountId)
+            val recCount = dao.countRecurringForAccount(accountId)
+            val savCount = dao.countSavingsContributionsForAccount(accountId)
+            require(txCount == 0 && debtCount == 0 && subCount == 0 && recCount == 0 && savCount == 0) {
+                "Akun '${existing.name}' masih tertaut pada riwayat transaksi/utang/tagihan. Arsipkan akun agar histori tetap utuh."
+            }
+            dao.deleteAccountById(accountId)
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = "ACCOUNT_DELETE",
+                    entityId = accountId,
+                    summary = "Hapus akun kosong ${existing.name}",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
+        notifyDataMutated()
+    }
+
     // M04: Categories
     suspend fun saveCategory(category: CategoryEntity): CategoryEntity {
         val saved = db.withTransaction {
@@ -177,6 +213,36 @@ class FinoraRepository(
         }
         notifyDataMutated()
         return saved
+    }
+
+    suspend fun setCategoryArchived(categoryId: String, archived: Boolean): CategoryEntity {
+        val updated = db.withTransaction {
+            val existing = requireNotNull(dao.getCategoryById(categoryId)) { "Kategori tidak ditemukan." }
+            val next = existing.copy(isArchived = archived)
+            dao.upsertCategory(next)
+            next
+        }
+        notifyDataMutated()
+        return updated
+    }
+
+    suspend fun deleteCategoryIfUnused(categoryId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getCategoryById(categoryId)) { "Kategori tidak ditemukan." }
+            require(!existing.isDefault) {
+                "Kategori bawaan '${existing.name}' tidak dapat dihapus; arsipkan jika tidak digunakan."
+            }
+            val childCount = dao.countChildCategories(categoryId)
+            val txCount = dao.countTransactionsForCategory(categoryId)
+            val budgetCount = dao.countBudgetsForCategory(categoryId)
+            val subCount = dao.countSubscriptionsForCategory(categoryId)
+            val recCount = dao.countRecurringForCategory(categoryId)
+            require(childCount == 0 && txCount == 0 && budgetCount == 0 && subCount == 0 && recCount == 0) {
+                "Kategori '${existing.name}' masih dipakai oleh transaksi/anggaran/tagihan atau sub-kategori. Arsipkan sebagai gantinya."
+            }
+            dao.deleteCategoryById(categoryId)
+        }
+        notifyDataMutated()
     }
 
     // M05: Budgets
@@ -214,6 +280,19 @@ class FinoraRepository(
         }
         notifyDataMutated()
         return saved
+    }
+
+    suspend fun deleteSavingsGoalIfUnused(goalId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getSavingsGoalById(goalId)) { "Target tabungan tidak ditemukan." }
+            val contribCount = dao.countSavingsContributionsForGoal(goalId)
+            val txCount = dao.countTransactionsForSavingsGoal(goalId)
+            require(contribCount == 0 && txCount == 0) {
+                "Target '${existing.name}' sudah memiliki riwayat kontribusi/transaksi sehingga tidak dapat dihapus."
+            }
+            dao.deleteSavingsGoalById(goalId)
+        }
+        notifyDataMutated()
     }
 
     suspend fun contributeToSavingsGoal(
@@ -508,6 +587,48 @@ class FinoraRepository(
         return payment
     }
 
+    suspend fun updateDebtPlanMetadata(
+        debtId: String,
+        annualInterestRateBps: Long,
+        minimumMonthlyPayment: Long?,
+        payoffPriorityOrder: Int,
+        dueDateMillis: Long?,
+        notes: String
+    ): DebtEntity {
+        val updated = db.withTransaction {
+            require(annualInterestRateBps >= 0L) { "Bunga tahunan tidak boleh negatif." }
+            if (minimumMonthlyPayment != null) {
+                require(minimumMonthlyPayment > 0L) { "Cicilan minimum harus lebih dari Rp0." }
+            }
+            val existing = requireNotNull(dao.getDebtById(debtId)) { "Data utang/piutang tidak ditemukan." }
+            val next = existing.copy(
+                annualInterestRateBps = annualInterestRateBps,
+                minimumMonthlyPayment = minimumMonthlyPayment,
+                payoffPriorityOrder = payoffPriorityOrder.coerceAtLeast(1),
+                dueDateMillis = dueDateMillis,
+                notes = notes.trim(),
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.upsertDebt(next)
+            next
+        }
+        notifyDataMutated()
+        return updated
+    }
+
+    suspend fun deleteDebtIfUnused(debtId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getDebtById(debtId)) { "Data utang/piutang tidak ditemukan." }
+            val paymentCount = dao.countDebtPaymentsForDebt(debtId)
+            val txCount = dao.countTransactionsForDebt(debtId)
+            require(paymentCount == 0 && txCount == 0) {
+                "Catatan utang '${existing.counterpartyName}' memiliki riwayat pembayaran/ledger sehingga tidak dapat dihapus."
+            }
+            dao.deleteDebtById(debtId)
+        }
+        notifyDataMutated()
+    }
+
     // M02/M13: Recurring transactions & idempotent scheduler execution
     suspend fun saveRecurringTransaction(rec: RecurringTransactionEntity): RecurringTransactionEntity {
         val saved = db.withTransaction {
@@ -610,15 +731,61 @@ class FinoraRepository(
         return RecurringProcessingResult(processed, skipped, failed)
     }
 
-    // M17 & M18: Calendar custom events & Emergency Fund Config
-    suspend fun saveCalendarCustomEvent(event: CalendarCustomEventEntity): CalendarCustomEventEntity {
+    // M17 & M18: Calendar custom events, Reminders & Emergency Fund Config
+    suspend fun saveReminder(reminder: ReminderEntity): ReminderEntity {
         val saved = db.withTransaction {
-            require(event.title.isNotBlank()) { "Judul agenda kalender wajib diisi." }
-            dao.upsertCalendarCustomEvent(event.copy(title = event.title.trim()))
-            event
+            require(reminder.title.isNotBlank()) { "Judul pengingat wajib diisi." }
+            val clean = reminder.copy(title = reminder.title.trim())
+            dao.upsertReminder(clean)
+            clean
         }
         notifyDataMutated()
         return saved
+    }
+
+    suspend fun setReminderCompleted(reminderId: String, completed: Boolean) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getReminderById(reminderId)) { "Pengingat tidak ditemukan." }
+            dao.upsertReminder(existing.copy(isCompleted = completed))
+        }
+        notifyDataMutated()
+    }
+
+    suspend fun deleteReminder(reminderId: String) {
+        db.withTransaction { dao.deleteReminderById(reminderId) }
+        notifyDataMutated()
+    }
+
+    suspend fun setRecurringActive(recurringId: String, active: Boolean) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getRecurringById(recurringId)) { "Jadwal berulang tidak ditemukan." }
+            dao.upsertRecurring(existing.copy(isActive = active))
+        }
+        notifyDataMutated()
+    }
+
+    suspend fun deleteRecurringTransaction(recurringId: String) {
+        db.withTransaction { dao.deleteRecurringById(recurringId) }
+        notifyDataMutated()
+    }
+
+    suspend fun saveCalendarCustomEvent(event: CalendarCustomEventEntity): CalendarCustomEventEntity {
+        val saved = db.withTransaction {
+            require(event.title.isNotBlank()) { "Judul agenda kalender wajib diisi." }
+            val clean = event.copy(title = event.title.trim(), notes = event.notes.trim())
+            dao.upsertCalendarCustomEvent(clean)
+            clean
+        }
+        notifyDataMutated()
+        return saved
+    }
+
+    suspend fun setCalendarCustomEventCompleted(eventId: String, completed: Boolean) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getCalendarCustomEventById(eventId)) { "Agenda kalender tidak ditemukan." }
+            dao.upsertCalendarCustomEvent(existing.copy(isCompleted = completed))
+        }
+        notifyDataMutated()
     }
 
     suspend fun deleteCalendarCustomEvent(eventId: String) {
@@ -1309,11 +1476,36 @@ class FinoraRepository(
         val created = db.withTransaction {
             require(sub.name.isNotBlank()) { "Nama tagihan/langganan wajib diisi." }
             require(sub.amount > 0L) { "Nominal tagihan harus lebih dari Rp0." }
-            dao.upsertSubscription(sub)
+            val acc = requireNotNull(dao.getAccountById(sub.accountId)) { "Akun pembayaran tidak ditemukan." }
+            require(acc.isActive && !acc.isArchived) {
+                "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
+            }
+            dao.upsertSubscription(sub.copy(name = sub.name.trim(), notes = sub.notes.trim()))
             sub
         }
         notifyDataMutated()
         return created
+    }
+
+    suspend fun setSubscriptionActive(subscriptionId: String, active: Boolean) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getSubscriptionById(subscriptionId)) { "Tagihan tidak ditemukan." }
+            dao.upsertSubscription(existing.copy(isActive = active, updatedAt = System.currentTimeMillis()))
+        }
+        notifyDataMutated()
+    }
+
+    suspend fun deleteSubscriptionIfUnused(subscriptionId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getSubscriptionById(subscriptionId)) { "Tagihan tidak ditemukan." }
+            val payCount = dao.countSubscriptionPaymentsForSubscription(subscriptionId)
+            val txCount = dao.countTransactionsForSubscription(subscriptionId)
+            require(payCount == 0 && txCount == 0) {
+                "Tagihan '${existing.name}' sudah memiliki riwayat pembayaran; nonaktifkan saja agar histori transaksi tetap utuh."
+            }
+            dao.deleteSubscriptionById(subscriptionId)
+        }
+        notifyDataMutated()
     }
 
     suspend fun updateSubscriptionAmount(subscriptionId: String, newAmount: Long, reason: String) {

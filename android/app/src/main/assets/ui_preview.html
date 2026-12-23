@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FINORA UI Preview</title>
+    <style>
+        :root {
+            --primary: #284139;
+            --secondary: #809076;
+            --background: #fdfdfd;
+            --surface: #ffffff;
+            --onSurface: #111A19;
+            --text-main: #111A19;
+        }
+        body { font-family: sans-serif; background: var(--background); color: var(--text-main); margin: 0; padding: 20px; }
+        .card { background: var(--surface); padding: 16px; border-radius: 12px; border: 1px solid #ddd; margin-bottom: 12px; }
+        .h1 { font-size: 24px; font-weight: bold; color: var(--primary); }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    </style>
+</head>
+<body>
+    <div class="h1">FINORA UI Preview</div>
+    <div class="grid">
+        <div class="card">
+            <h3>Dashboard (M01)</h3>
+            <p>Saldo: <b>Rp 15.250.000</b></p>
+            <p>Batas Anggaran: 85% terpakai</p>
+        </div>
+        <div class="card">
+            <h3>Dompet (M03)</h3>
+            <p>Dompet Utama: <b>Rp 5.250.000</b></p>
+            <p>Tabungan: <b>Rp 10.000.000</b></p>
+        </div>
+        <div class="card">
+            <h3>Anggaran (M05)</h3>
+            <p>Makan: <b>Rp 1.500.000</b> / 2.000.000</p>
+        </div>
+        <div class="card">
+            <h3>Target (M06)</h3>
+            <p>Liburan: <b>Rp 5.000.000</b> / 10.000.000 (50%)</p>
+        </div>
+    </div>
+</body>
+</html>

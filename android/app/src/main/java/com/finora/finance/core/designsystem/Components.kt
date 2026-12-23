@@ -711,23 +711,23 @@ fun FloatingBottomNavigation(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = { onNavigate("home") },
+                    onClick = { onNavigate(com.finora.finance.ui.navigation.FinoraRoutes.HOME) },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Home,
                         contentDescription = "Beranda",
-                        tint = if (currentRoute == "home") colors.secondary else colors.onSurfaceVariant
+                        tint = if (currentRoute == com.finora.finance.ui.navigation.FinoraRoutes.HOME) colors.secondary else colors.onSurfaceVariant
                     )
                 }
                 IconButton(
-                    onClick = { onNavigate("transactions") },
+                    onClick = { onNavigate(com.finora.finance.ui.navigation.FinoraRoutes.TRANSACTIONS) },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.ReceiptLong,
                         contentDescription = "Transaksi",
-                        tint = if (currentRoute == "transactions") colors.secondary else colors.onSurfaceVariant
+                        tint = if (currentRoute == com.finora.finance.ui.navigation.FinoraRoutes.TRANSACTIONS) colors.secondary else colors.onSurfaceVariant
                     )
                 }
                 Box(
@@ -747,33 +747,33 @@ fun FloatingBottomNavigation(
                     }
                 }
                 IconButton(
-                    onClick = { onNavigate("budget") },
+                    onClick = { onNavigate(com.finora.finance.ui.navigation.FinoraRoutes.BUDGET) },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(
                         Icons.Rounded.PieChart,
                         contentDescription = "Anggaran",
-                        tint = if (currentRoute == "budget") colors.secondary else colors.onSurfaceVariant
+                        tint = if (currentRoute == com.finora.finance.ui.navigation.FinoraRoutes.BUDGET) colors.secondary else colors.onSurfaceVariant
                     )
                 }
                 IconButton(
-                    onClick = { onNavigate("reports") },
+                    onClick = { onNavigate(com.finora.finance.ui.navigation.FinoraRoutes.REPORTS) },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(
                         Icons.Rounded.BarChart,
                         contentDescription = "Laporan",
-                        tint = if (currentRoute == "reports") colors.secondary else colors.onSurfaceVariant
+                        tint = if (currentRoute == com.finora.finance.ui.navigation.FinoraRoutes.REPORTS) colors.secondary else colors.onSurfaceVariant
                     )
                 }
                 IconButton(
-                    onClick = { onNavigate("settings") },
+                    onClick = { onNavigate(com.finora.finance.ui.navigation.FinoraRoutes.SETTINGS) },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Person,
                         contentDescription = "Profil",
-                        tint = if (currentRoute == "settings") colors.secondary else colors.onSurfaceVariant
+                        tint = if (currentRoute == com.finora.finance.ui.navigation.FinoraRoutes.SETTINGS) colors.secondary else colors.onSurfaceVariant
                     )
                 }
             }

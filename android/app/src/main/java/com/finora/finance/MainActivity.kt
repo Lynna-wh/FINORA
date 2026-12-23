@@ -11,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,25 +35,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
+import androidx.navigation.compose.*
 import androidx.room.Room
 import com.finora.finance.core.designsystem.*
-import com.finora.finance.data.local.AppSettingsEntity
-import com.finora.finance.data.local.CalendarCustomEventEntity
-import com.finora.finance.data.local.DefaultSeedData
-import com.finora.finance.data.local.FinoraDatabase
-import com.finora.finance.data.local.FinoraOperationalPrefs
-import com.finora.finance.data.local.FinoraPreferencesStore
-import com.finora.finance.data.local.RecurringTransactionEntity
-import com.finora.finance.data.local.SubscriptionBillEntity
-import com.finora.finance.data.local.TransactionEntity
+import com.finora.finance.data.local.*
 import com.finora.finance.data.repository.FinoraRepository
 import com.finora.finance.data.repository.runCatchingCancellable
 import com.finora.finance.domain.engine.FinancialEngine
@@ -60,37 +53,19 @@ import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.*
 import com.finora.finance.export.TabularImportEngine
 import com.finora.finance.worker.FinoraWorkScheduler
-import com.finora.finance.notification.NotificationActionIdempotency
-import com.finora.finance.notification.NotificationActionReceiver
-import com.finora.finance.notification.NotificationActionStore
-import com.finora.finance.notification.NotificationStoreError
-import com.finora.finance.notification.StoredNotificationAction
-import com.finora.finance.notification.StoredNotificationStatus
-import com.finora.finance.security.BiometricAuthHelper
-import com.finora.finance.security.BiometricAuthenticator
-import com.finora.finance.security.PinManagerContract
-import com.finora.finance.security.PinSecurityManager
+import com.finora.finance.notification.*
+import com.finora.finance.security.*
+import com.finora.finance.ui.components.FinoraScreen
 import com.finora.finance.ui.security.PinLockScreen
+import com.finora.finance.ui.navigation.FinoraRoutes
+import com.finora.finance.ui.modules.*
+import com.finora.finance.ui.viewmodel.*
 import com.finora.finance.widget.FinoraWidgetConstants
 import com.finora.finance.widget.FinoraWidgetUpdater
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FinoraApp : Application() {
@@ -1466,7 +1441,7 @@ internal fun shouldRelockOnForeground(
 }
 
 internal fun isValidTopLevelRoute(route: String?): Boolean =
-    route in setOf("home", "transactions", "budget", "reports", "settings", "subscriptions")
+    com.finora.finance.ui.navigation.FinoraRoutes.isValidRoute(route)
 
 sealed interface UiOperationState {
     data object Idle : UiOperationState
@@ -1521,6 +1496,12 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         get() = finoraApp.pinManagerProvider(finoraApp)
 
     val operationState: StateFlow<UiOperationState> = mutationExecutor.state
+    val savingsContributions = repo.observeSavingsContributions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val debtPayments = repo.observeDebtPayments().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val subscriptionPriceHistory = repo.observeSubscriptionPriceHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val subscriptionPayments = repo.observeSubscriptionPayments().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val backupMetadata = repo.observeBackupMetadata().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val auditLogs = repo.observeAuditLogs().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val operationalPrefs = prefsStore.operationalPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FinoraOperationalPrefs())
 
@@ -1679,7 +1660,8 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
             ledgerEntries = le,
             subscriptions = subs,
             recurring = rec,
-            debts = dbt
+            debts = dbt,
+            horizonDays = 90
         )
     }.stateIn(
         viewModelScope,
@@ -1690,6 +1672,22 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     val netWorthSeries = combine(netWorthSnapshots, position) { snaps, pos ->
         PlanningEngine.buildNetWorthHistorySeries(snaps, pos)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val searchCorpus: StateFlow<SearchCorpus> = combine(
+        combine(transactions, accounts, categories) { txs, acc, cats -> Triple(txs, acc, cats) },
+        combine(budgets, savingsGoals, debts) { b, g, d -> Triple(b, g, d) },
+        subscriptions
+    ) { (txs, acc, cats), (b, g, d), subs ->
+        SearchCorpus(
+            transactions = txs,
+            accounts = acc,
+            categories = cats,
+            budgets = b,
+            savingsGoals = g,
+            debts = d,
+            subscriptions = subs
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchCorpus())
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -2472,6 +2470,412 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- Stage 3 Full Module Mutations (M02-M23) ---
+
+    fun editTransactionAction(updated: TransactionEntity, allowUnlockReconciled: Boolean = false, onDone: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Ubah Transaksi", "Transaksi diperbarui.") {
+                repo.editTransaction(updated, allowUnlockReconciled)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun deleteTransactionAction(txId: String, allowUnlockReconciled: Boolean = false, onDone: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Hapus Transaksi", "Transaksi dihapus.") {
+                repo.deleteTransaction(txId, allowUnlockReconciled)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun createAccountAction(name: String, type: AccountType, openingBalance: Long, allowOverdraft: Boolean, onDone: (Result<com.finora.finance.data.local.AccountEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Tambah Akun", "Akun '$name' berhasil dibuat.") {
+                repo.createAccount(name, type, openingBalance, allowOverdraft)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun updateAccountAction(accountId: String, name: String, type: AccountType, allowOverdraft: Boolean, description: String, onDone: (Result<com.finora.finance.data.local.AccountEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Ubah Akun", "Akun '$name' diperbarui.") {
+                repo.updateAccount(accountId, name, type, allowOverdraft, description)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun setAccountArchivedAction(accountId: String, archived: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val msg = if (archived) "Akun diarsipkan." else "Akun diaktifkan kembali."
+            mutationExecutor.execute("Status Akun", msg) {
+                repo.setAccountArchived(accountId, archived)
+            }
+        }
+    }
+
+    fun deleteAccountAction(accountId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Akun", "Akun kosong dihapus.") {
+                repo.deleteAccountIfUnused(accountId)
+            }
+        }
+    }
+
+    fun saveCategoryAction(category: com.finora.finance.data.local.CategoryEntity, onDone: (Result<com.finora.finance.data.local.CategoryEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Kategori", "Kategori '${category.name}' tersimpan.") {
+                repo.saveCategory(category)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun setCategoryArchivedAction(categoryId: String, archived: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Arsip Kategori", if (archived) "Kategori diarsipkan." else "Kategori diaktifkan.") {
+                repo.setCategoryArchived(categoryId, archived)
+            }
+        }
+    }
+
+    fun deleteCategoryAction(categoryId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Kategori", "Kategori dihapus.") {
+                repo.deleteCategoryIfUnused(categoryId)
+            }
+        }
+    }
+
+    fun saveBudgetAction(budget: com.finora.finance.data.local.BudgetEntity, onDone: (Result<com.finora.finance.data.local.BudgetEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Anggaran", "Anggaran '${budget.name}' tersimpan.") {
+                repo.saveBudget(budget)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun deleteBudgetAction(budgetId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Anggaran", "Anggaran dihapus.") {
+                repo.deleteBudget(budgetId)
+            }
+        }
+    }
+
+    fun saveSavingsGoalAction(goal: com.finora.finance.data.local.SavingsGoalEntity, onDone: (Result<com.finora.finance.data.local.SavingsGoalEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Target", "Target '${goal.name}' tersimpan.") {
+                repo.saveSavingsGoal(goal)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun deleteSavingsGoalAction(goalId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Target", "Target tabungan dihapus.") {
+                repo.deleteSavingsGoalIfUnused(goalId)
+            }
+        }
+    }
+
+    fun contributeToSavingsGoalAction(
+        goalId: String,
+        amount: Long,
+        sourceAccountId: String,
+        destinationAccountId: String?,
+        isVirtualAllocation: Boolean,
+        isWithdrawal: Boolean,
+        notes: String,
+        onDone: (Result<TransactionEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val label = if (isWithdrawal) "Tarik Tabungan" else "Setor Tabungan"
+            val res = mutationExecutor.execute(label, "$label berhasil dicatat.") {
+                repo.contributeToSavingsGoal(
+                    goalId = goalId,
+                    amount = amount,
+                    sourceAccountId = sourceAccountId,
+                    destinationAccountId = destinationAccountId,
+                    isVirtualAllocation = isVirtualAllocation,
+                    isWithdrawal = isWithdrawal,
+                    notes = notes
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun createDebtAction(
+        direction: DebtDirection,
+        counterpartyName: String,
+        principalAmount: Long,
+        accountId: String,
+        annualInterestRateBps: Long,
+        minimumMonthlyPayment: Long?,
+        payoffPriorityOrder: Int,
+        dueDateMillis: Long?,
+        notes: String,
+        recordInitialCashMovement: Boolean,
+        onDone: (Result<com.finora.finance.data.local.DebtEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Catat Utang/Piutang", "Catatan '$counterpartyName' tersimpan.") {
+                repo.createDebt(
+                    direction = direction,
+                    counterpartyName = counterpartyName,
+                    principalAmount = principalAmount,
+                    accountId = accountId,
+                    annualInterestRateBps = annualInterestRateBps,
+                    minimumMonthlyPayment = minimumMonthlyPayment,
+                    payoffPriorityOrder = payoffPriorityOrder,
+                    dueDateMillis = dueDateMillis,
+                    notes = notes,
+                    recordInitialCashMovement = recordInitialCashMovement
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun recordDebtPaymentAction(
+        debtId: String,
+        principalPayment: Long,
+        interestPayment: Long,
+        accountId: String?,
+        notes: String,
+        onDone: (Result<com.finora.finance.data.local.DebtPaymentEntity>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Bayar Utang/Piutang", "Pembayaran pokok/bunga tercatat.") {
+                repo.recordDebtPayment(
+                    debtId = debtId,
+                    principalPayment = principalPayment,
+                    interestPayment = interestPayment,
+                    accountId = accountId,
+                    notes = notes
+                )
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun updateDebtPlanMetadataAction(
+        debtId: String,
+        annualInterestRateBps: Long,
+        minimumMonthlyPayment: Long?,
+        payoffPriorityOrder: Int,
+        dueDateMillis: Long?,
+        notes: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Ubah Prioritas Utang", "Parameter pelunasan utang diperbarui.") {
+                repo.updateDebtPlanMetadata(debtId, annualInterestRateBps, minimumMonthlyPayment, payoffPriorityOrder, dueDateMillis, notes)
+            }
+        }
+    }
+
+    fun deleteDebtAction(debtId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Utang", "Catatan utang dihapus.") {
+                repo.deleteDebtIfUnused(debtId)
+            }
+        }
+    }
+
+    fun createSubscriptionAction(sub: SubscriptionBillEntity, onDone: (Result<SubscriptionBillEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Tagihan", "Tagihan '${sub.name}' tersimpan.") {
+                repo.createSubscriptionBill(sub)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun updateSubscriptionAmountAction(subscriptionId: String, newAmount: Long, reason: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Ubah Tarif Tagihan", "Tarif tagihan & histori harga diperbarui.") {
+                repo.updateSubscriptionAmount(subscriptionId, newAmount, reason)
+            }
+        }
+    }
+
+    fun markSubscriptionPaidAction(subscriptionId: String, overrideAccountId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Bayar Tagihan", "Tagihan ditandai lunas dan tercatat ke buku besar.") {
+                repo.markSubscriptionPaid(subscriptionId, overrideAccountId = overrideAccountId)
+            }
+        }
+    }
+
+    fun snoozeSubscriptionOrReminderAction(targetKind: String, targetId: String, hours: Long = 24L) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Tunda Pengingat", "Jadwal ditunda $hours jam.") {
+                repo.snoozeSubscriptionOrReminder(targetKind, targetId, hours)
+            }
+        }
+    }
+
+    fun setSubscriptionActiveAction(subscriptionId: String, active: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Status Tagihan", if (active) "Tagihan diaktifkan." else "Tagihan dinonaktifkan.") {
+                repo.setSubscriptionActive(subscriptionId, active)
+            }
+        }
+    }
+
+    fun deleteSubscriptionAction(subscriptionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Tagihan", "Tagihan dihapus.") {
+                repo.deleteSubscriptionIfUnused(subscriptionId)
+            }
+        }
+    }
+
+    fun saveRecurringAction(rec: RecurringTransactionEntity, onDone: (Result<RecurringTransactionEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Jadwal Berulang", "Jadwal '${rec.title}' tersimpan.") {
+                repo.saveRecurringTransaction(rec)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun setRecurringActiveAction(recurringId: String, active: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Status Jadwal", if (active) "Jadwal diaktifkan." else "Jadwal dijeda.") {
+                repo.setRecurringActive(recurringId, active)
+            }
+        }
+    }
+
+    fun deleteRecurringAction(recurringId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Jadwal", "Jadwal berulang dihapus.") {
+                repo.deleteRecurringTransaction(recurringId)
+            }
+        }
+    }
+
+    fun saveReminderAction(reminder: com.finora.finance.data.local.ReminderEntity, onDone: (Result<com.finora.finance.data.local.ReminderEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Pengingat", "Pengingat '${reminder.title}' tersimpan.") {
+                repo.saveReminder(reminder)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun setReminderCompletedAction(reminderId: String, completed: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Status Pengingat", if (completed) "Pengingat selesai." else "Pengingat dibuka ulang.") {
+                repo.setReminderCompleted(reminderId, completed)
+            }
+        }
+    }
+
+    fun deleteReminderAction(reminderId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Pengingat", "Pengingat dihapus.") {
+                repo.deleteReminder(reminderId)
+            }
+        }
+    }
+
+    fun saveCalendarCustomEventAction(event: CalendarCustomEventEntity, onDone: (Result<CalendarCustomEventEntity>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Simpan Agenda", "Agenda '${event.title}' tersimpan.") {
+                repo.saveCalendarCustomEvent(event)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    fun setCalendarCustomEventCompletedAction(eventId: String, completed: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Status Agenda", if (completed) "Agenda selesai." else "Agenda dibuka kembali.") {
+                repo.setCalendarCustomEventCompleted(eventId, completed)
+            }
+        }
+    }
+
+    fun deleteCalendarCustomEventAction(eventId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Hapus Agenda", "Agenda kalender dihapus.") {
+                repo.deleteCalendarCustomEvent(eventId)
+            }
+        }
+    }
+
+    fun updateEmergencyFundConfigAction(
+        targetMonths: Int,
+        linkedGoalId: String?,
+        essentialCategoryIdsCsv: String,
+        monthlyTargetContribution: Long?
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Simpan Dana Darurat", "Konfigurasi dana darurat diperbarui.") {
+                repo.updateEmergencyFundConfig(targetMonths, linkedGoalId, essentialCategoryIdsCsv, monthlyTargetContribution)
+            }
+        }
+    }
+
+    fun captureNetWorthSnapshotAction() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Rekam Kekayaan Bersih", "Snapshot kekayaan bersih bulan ini direkam.") {
+                repo.captureNetWorthSnapshot()
+            }
+        }
+    }
+
+    fun setPreferredReportRangeAction(range: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            prefsStore.setPreferredReportRange(range)
+        }
+    }
+
+    fun setNotificationsEnabledAction(enabled: Boolean) {
+        securityController.updateDisplayPreferenceOptimistically { it.copy(notificationsEnabled = enabled) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateSettings { it.copy(notificationsEnabled = enabled) }
+        }
+    }
+
+    fun setDateFormatAction(dateFormat: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateSettings { it.copy(dateFormat = dateFormat) }
+        }
+    }
+
+    fun setFirstDayOfWeekAction(dayOfWeek: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateSettings { it.copy(firstDayOfWeek = dayOfWeek) }
+        }
+    }
+
+    fun setDefaultAccountIdAction(accountId: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateSettings { it.copy(defaultAccountId = accountId) }
+        }
+    }
+
+    fun refreshWidgetsAction() {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Perbarui Widget", "Semua widget layar utama diperbarui.") {
+                FinoraWidgetUpdater.updateAllWidgets(finoraApp)
+            }
+        }
+    }
+
+    suspend fun runIntegrityAuditNow(): ReconciliationReport = withContext(Dispatchers.IO) {
+        repo.runIntegrityAndReconciliation()
+    }
+
     companion object {
         private const val MAX_NOTIFICATION_DRAIN_PER_PASS = 64
     }
@@ -2706,14 +3110,14 @@ fun FinoraRoot(
     ) { padding ->
         NavHost(
             navController = navController,
-            startDestination = "home",
+            startDestination = FinoraRoutes.HOME,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .consumeWindowInsets(padding)
                 .imePadding()
         ) {
-            composable("home") {
+            composable(FinoraRoutes.HOME) {
                 LazyColumn(
                     state = homeListState,
                     modifier = Modifier.fillMaxSize(),
@@ -2721,13 +3125,18 @@ fun FinoraRoot(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     item(key = "home_header") {
-                        Column {
-                            Text("FINORA", style = MaterialTheme.typography.headlineMedium)
-                            Text(
-                                "Pahami Uang Anda · Offline-First",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text("FINORA", style = MaterialTheme.typography.headlineMedium)
+                                Text(
+                                    "Pahami Uang Anda · Offline-First",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { navigateTopLevel(navController, FinoraRoutes.MODULES) }) {
+                                Icon(Icons.Rounded.Menu, contentDescription = "Menu")
+                            }
                         }
                     }
                     notificationPersistenceError?.let { persistErr ->
@@ -2806,19 +3215,19 @@ fun FinoraRoot(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = { navigateTopLevel(navController, "transactions") },
+                                onClick = { navigateTopLevel(navController, FinoraRoutes.TRANSACTIONS) },
                                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Transaksi", maxLines = 1)
                             }
                             OutlinedButton(
-                                onClick = { navigateTopLevel(navController, "budget") },
+                                onClick = { navigateTopLevel(navController, FinoraRoutes.BUDGET) },
                                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Anggaran", maxLines = 1)
                             }
                             OutlinedButton(
-                                onClick = { navigateTopLevel(navController, "subscriptions") },
+                                onClick = { navigateTopLevel(navController, FinoraRoutes.SUBSCRIPTIONS) },
                                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Tagihan", maxLines = 1)
@@ -2835,109 +3244,130 @@ fun FinoraRoot(
                 }
             }
 
-            composable("transactions") {
-                LazyColumn(
-                    state = txListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item(key = "tx_header") {
-                        Text("Riwayat Transaksi (${transactions.size})", style = MaterialTheme.typography.headlineMedium)
-                    }
-                    if (!pendingQuickTxType.isNullOrBlank()) {
-                        item(key = "tx_quick_banner") {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = FinoraTheme.colors.secondary.copy(alpha = 0.14f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Aksi Cepat Widget: $pendingQuickTxType",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = vm::clearQuickTxType) {
-                                        Text("Tutup")
-                                    }
-                                }
-                            }
-                        }
-                    }
+            composable(FinoraRoutes.TRANSACTIONS) {
+                val txs by vm.transactions.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val cats by vm.categories.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                Column(modifier = Modifier.fillMaxSize()) {
                     activeNotificationContext?.let { notifCtx ->
-                        item(key = "tx_notification_context_banner") {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = FinoraTheme.colors.income.copy(alpha = 0.14f),
-                                modifier = Modifier.testTag("tx_notification_context_banner")
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = FinoraTheme.colors.income.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth().padding(12.dp).testTag("tx_notification_context_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Catat Pembayaran (${notifCtx.targetKind} · ${notifCtx.targetId})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = vm::clearNotificationContext) {
-                                        Text("Tutup")
-                                    }
+                                Text(
+                                    text = "Catat Pembayaran (${notifCtx.targetKind} · ${notifCtx.targetId})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = vm::clearNotificationContext) {
+                                    Text("Tutup")
                                 }
                             }
                         }
                     }
-                    if (accounts.isEmpty()) {
-                        item(key = "tx_create_primary_account") {
-                            Button(
-                                onClick = { vm.createSampleAccount("Dompet Utama", 0L) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Buat Akun Dompet Utama")
-                            }
-                        }
-                    }
-                    items(transactions, key = { it.id }) { tx ->
-                        FinanceSummaryCard(
-                            label = "${tx.type.name} · ${Formatters.formatDateId(tx.dateMillis)}",
-                            value = Formatters.formatIdr(tx.amount, hideAmounts),
-                            sublabel = tx.description
-                        )
-                    }
+                    TransactionsScreen(
+                        transactions = txs,
+                        accounts = accountsState,
+                        categories = cats,
+                        operationState = opState,
+                        hideAmounts = hideAmounts,
+                        quickTxType = pendingQuickTxType,
+                        onClearQuickTxType = vm::clearQuickTxType,
+                        onRecordTransaction = { tx, done -> vm.recordTransactionAction(tx, done) },
+                        onRecordRefund = { parentId, amount, accountId, notes, done ->
+                            vm.recordRefundAction(parentId, amount, accountId, notes, done)
+                        },
+                        onDeleteTransaction = { vm.deleteTransactionAction(it) },
+                        onDismissOperation = vm::clearOperationState
+                    )
                 }
             }
 
-            composable("budget") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text("Anggaran Bulanan", style = MaterialTheme.typography.headlineMedium)
-                    BudgetGauge(totalSpent = 0L, monthlyLimit = 0L, segments = emptyList(), hideAmounts = hideAmounts)
-                }
+            composable(FinoraRoutes.ACCOUNTS) {
+                val accounts by vm.accounts.collectAsState(initial = emptyList())
+                val opState by vm.operationState.collectAsState()
+                AccountsScreen(
+                    accounts = accounts,
+                    operationState = opState,
+                    onBack = { navController.popBackStack() },
+                    onCreateAccount = vm::createAccountAction,
+                    onUpdateAccount = vm::updateAccountAction,
+                    onArchiveAccount = vm::setAccountArchivedAction,
+                    onDeleteAccount = { vm.deleteAccountAction(it) },
+                    onDismissOperation = vm::clearOperationState
+                )
             }
 
-            composable("reports") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Laporan Keuangan", style = MaterialTheme.typography.headlineMedium)
-                }
+            composable(FinoraRoutes.CATEGORIES) {
+                val categories by vm.categories.collectAsState(initial = emptyList())
+                val opState by vm.operationState.collectAsState()
+                CategoriesScreen(
+                    categories = categories,
+                    operationState = opState,
+                    onBack = { navController.popBackStack() },
+                    onSaveCategory = vm::saveCategoryAction,
+                    onArchiveCategory = vm::setCategoryArchivedAction,
+                    onDeleteCategory = { vm.deleteCategoryAction(it) },
+                    onDismissOperation = vm::clearOperationState
+                )
             }
 
-            composable("settings") {
+        composable(FinoraRoutes.BUDGET) {
+            val budgets by vm.budgets.collectAsState(initial = emptyList())
+            val opState by vm.operationState.collectAsState()
+            BudgetsScreen(
+                budgets = budgets,
+                operationState = opState,
+                onBack = { navController.popBackStack() },
+                onSaveBudget = vm::saveBudgetAction,
+                onDeleteBudget = { vm.deleteBudgetAction(it) },
+                onDismissOperation = vm::clearOperationState
+            )
+        }
+
+        composable(FinoraRoutes.SAVINGS) {
+            val goals by vm.savingsGoals.collectAsState(initial = emptyList())
+            val opState by vm.operationState.collectAsState()
+            SavingsGoalsScreen(
+                goals = goals,
+                operationState = opState,
+                onBack = { navController.popBackStack() },
+                onSaveGoal = vm::saveSavingsGoalAction,
+                onDeleteGoal = { vm.deleteSavingsGoalAction(it) },
+                onDismissOperation = vm::clearOperationState
+            )
+        }
+
+            composable(FinoraRoutes.REPORTS) {
+                val monthSummary by vm.monthSummary.collectAsState()
+                val positionState by vm.position.collectAsState()
+                val monthlyTrend by vm.monthlyTrend.collectAsState()
+                val categoryBreakdown by vm.categoryBreakdown.collectAsState()
+                val transactionsState by vm.transactions.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                ReportsScreen(
+                    monthSummary = monthSummary,
+                    position = positionState,
+                    monthlyTrend = monthlyTrend,
+                    categoryBreakdown = categoryBreakdown,
+                    transactions = transactionsState,
+                    accounts = accountsState,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            composable(FinoraRoutes.SETTINGS) {
                 SettingsScreenContent(
                     settings = settingsState.settings,
                     hasPinConfigured = settingsState.hasPinConfigured,
@@ -2955,16 +3385,239 @@ fun FinoraRoot(
                 )
             }
 
-            composable("subscriptions") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Langganan & Tagihan Rutin", style = MaterialTheme.typography.headlineMedium)
-                }
+            composable(FinoraRoutes.SUBSCRIPTIONS) {
+                val subs by vm.subscriptions.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val summary by vm.subscriptionSummary.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                SubscriptionsScreen(
+                    subscriptions = subs,
+                    accounts = accountsState,
+                    summary = summary,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onCreate = { sub, done -> vm.createSubscriptionAction(sub, done) },
+                    onMarkPaid = { vm.markSubscriptionPaidAction(it) },
+                    onSetActive = { id, active -> vm.setSubscriptionActiveAction(id, active) },
+                    onDelete = { vm.deleteSubscriptionAction(it) },
+                    onUpdateAmount = { id, amount, reason -> vm.updateSubscriptionAmountAction(id, amount, reason) },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            composable(FinoraRoutes.MODULES) {
+                ModulesHubScreen(
+                    onNavigate = { target -> navigateTopLevel(navController, target) },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            // M07 Debts & Receivables
+            composable(FinoraRoutes.DEBTS) {
+                val debts by vm.debts.collectAsState()
+                val payments by vm.debtPayments.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                DebtsScreen(
+                    debts = debts,
+                    payments = payments,
+                    accounts = accountsState,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onCreateDebt = { direction, name, principal, accountId, rateBps, minPay, priority, due, notes, cashMove, done ->
+                        vm.createDebtAction(direction, name, principal, accountId, rateBps, minPay, priority, due, notes, cashMove, done)
+                    },
+                    onRecordPayment = { debtId, principal, interest, accountId, notes, done ->
+                        vm.recordDebtPaymentAction(debtId, principal, interest, accountId, notes, done)
+                    },
+                    onUpdatePlan = { debtId, rateBps, minPay, priority, due, notes ->
+                        vm.updateDebtPlanMetadataAction(debtId, rateBps, minPay, priority, due, notes)
+                    },
+                    onDeleteDebt = { vm.deleteDebtAction(it) },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M08 Analytics
+            composable(FinoraRoutes.ANALYTICS) {
+                val summary by vm.monthSummary.collectAsState()
+                val trend by vm.monthlyTrend.collectAsState()
+                val breakdown by vm.categoryBreakdown.collectAsState()
+                AnalyticsScreen(
+                    monthSummary = summary,
+                    monthlyTrend = trend,
+                    categoryBreakdown = breakdown,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            // M10 Import & Export
+            composable(FinoraRoutes.IMPORT_EXPORT) {
+                val txs by vm.transactions.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val cats by vm.categories.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                ImportExportScreen(
+                    transactions = txs,
+                    accounts = accountsState,
+                    categories = cats,
+                    operationState = opState,
+                    onBack = { navController.popBackStack() },
+                    onCommitImport = { drafts, target, skip, done -> vm.commitImportAction(drafts, target, skip, done) },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M11 Backup & Restore
+            composable(FinoraRoutes.BACKUP_RESTORE) {
+                val meta by vm.backupMetadata.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                BackupRestoreScreen(
+                    backupMetadata = meta,
+                    operationState = opState,
+                    onBack = { navController.popBackStack() },
+                    onExportBackup = { passphrase, done -> vm.exportBackupAction(passphrase, done) },
+                    onRestoreBackup = { json, passphrase, confirm, done -> vm.restoreBackupAction(json, passphrase, confirm, done) },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M13 Notifications & Reminders
+            composable(FinoraRoutes.NOTIFICATIONS) {
+                val remindersState by vm.reminders.collectAsState()
+                val recurringState by vm.recurringTransactions.collectAsState()
+                val subsState by vm.subscriptions.collectAsState()
+                val accountsState by vm.accounts.collectAsState()
+                val cats by vm.categories.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                NotificationsScreen(
+                    notificationsEnabled = settingsState.settings.notificationsEnabled,
+                    reminders = remindersState,
+                    recurring = recurringState,
+                    subscriptions = subsState,
+                    accounts = accountsState,
+                    categories = cats,
+                    operationState = opState,
+                    onBack = { navController.popBackStack() },
+                    onSetNotificationsEnabled = vm::setNotificationsEnabledAction,
+                    onSaveReminder = { rem, done -> vm.saveReminderAction(rem, done) },
+                    onCompleteReminder = { id, done -> vm.setReminderCompletedAction(id, done) },
+                    onDeleteReminder = { vm.deleteReminderAction(it) },
+                    onSaveRecurring = { rec, done -> vm.saveRecurringAction(rec, done) },
+                    onSetRecurringActive = { id, active -> vm.setRecurringActiveAction(id, active) },
+                    onDeleteRecurring = { vm.deleteRecurringAction(it) },
+                    onProcessDueRecurring = { vm.processDueRecurringAction() },
+                    onSnoozeSubscription = { kind, id, hours -> vm.snoozeSubscriptionOrReminderAction(kind, id, hours) },
+                    onRefreshWidgets = { vm.refreshWidgetsAction() },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M14 Global Search
+            composable(FinoraRoutes.SEARCH) {
+                val corpus by vm.searchCorpus.collectAsState()
+                SearchScreen(
+                    scope = rememberCoroutineScope(),
+                    corpusFlow = remember(corpus) { flowOf(corpus) },
+                    onBack = { navController.popBackStack() },
+                    onNavigateToResult = { target -> navigateTopLevel(navController, target) }
+                )
+            }
+
+            // M17 Financial Calendar
+            composable(FinoraRoutes.CALENDAR) {
+                val txs by vm.transactions.collectAsState()
+                val subsState by vm.subscriptions.collectAsState()
+                val recurringState by vm.recurringTransactions.collectAsState()
+                val debtsState by vm.debts.collectAsState()
+                val remindersState by vm.reminders.collectAsState()
+                val customEvents by vm.calendarCustomEvents.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                FinancialCalendarScreen(
+                    transactions = txs,
+                    subscriptions = subsState,
+                    recurring = recurringState,
+                    debts = debtsState,
+                    reminders = remindersState,
+                    customEvents = customEvents,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onSaveCustomEvent = { ev, done -> vm.saveCalendarCustomEventAction(ev, done) },
+                    onCompleteCustomEvent = { id, done -> vm.setCalendarCustomEventCompletedAction(id, done) },
+                    onDeleteCustomEvent = { vm.deleteCalendarCustomEventAction(it) },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M18 Emergency Fund
+            composable(FinoraRoutes.EMERGENCY_FUND) {
+                val status by vm.emergencyFundStatus.collectAsState()
+                val config by vm.emergencyFundConfig.collectAsState()
+                val cats by vm.categories.collectAsState()
+                val goalsState by vm.savingsGoals.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                EmergencyFundScreen(
+                    status = status,
+                    config = config,
+                    categories = cats,
+                    goals = goalsState,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onSaveConfig = { months, goalId, csv, monthly ->
+                        vm.updateEmergencyFundConfigAction(months, goalId, csv, monthly)
+                    },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M19 Cash Flow Forecast
+            composable(FinoraRoutes.CASH_FLOW) {
+                val forecast by vm.cashFlowForecast.collectAsState()
+                CashFlowForecastScreen(
+                    forecast = forecast,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            // M20 Net Worth History
+            composable(FinoraRoutes.NET_WORTH) {
+                val positionState by vm.position.collectAsState()
+                val series by vm.netWorthSeries.collectAsState()
+                val opState by vm.operationState.collectAsState()
+                NetWorthHistoryScreen(
+                    position = positionState,
+                    series = series,
+                    operationState = opState,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onCaptureSnapshot = { vm.captureNetWorthSnapshotAction() },
+                    onDismissOperation = vm::clearOperationState
+                )
+            }
+
+            // M21 Debt Payoff Planner
+            composable(FinoraRoutes.DEBT_PAYOFF) {
+                val payoffVm: DebtPayoffViewModel = viewModel()
+                val payoffState by payoffVm.uiState.collectAsState()
+                DebtPayoffScreen(
+                    strategy = payoffState.strategy,
+                    extraMonthlyDigits = payoffState.extraMonthlyDigits,
+                    plan = payoffState.plan,
+                    isLoading = payoffState.isLoading,
+                    validationError = payoffState.validationError,
+                    errorMessage = payoffState.errorMessage,
+                    hideAmounts = hideAmounts,
+                    onBack = { navController.popBackStack() },
+                    onSelectStrategy = payoffVm::selectStrategy,
+                    onExtraMonthlyChange = payoffVm::onExtraMonthlyDigitsChange,
+                    onRetry = payoffVm::retry
+                )
             }
         }
     }

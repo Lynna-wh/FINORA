@@ -37,13 +37,15 @@ object FinoraWidgetConstants {
     const val EXTRA_QUICK_TX_TYPE = "finora_quick_tx_type"
 }
 
-private val BgNavy = ColorProvider(Color(0xFF0F172A))
-private val SurfaceSlate = ColorProvider(Color(0xFF1E293B))
-private val AccentViolet = ColorProvider(Color(0xFF7C5CFF))
-private val TextWhite = ColorProvider(Color(0xFFF8FAFC))
-private val TextMuted = ColorProvider(Color(0xFF94A3B8))
-private val IncomeEmerald = ColorProvider(Color(0xFF10B981))
-private val ExpenseRose = ColorProvider(Color(0xFFF43F5E))
+private val BgNoirDeVigne = ColorProvider(Color(0xFF111A19))
+private val SurfaceEmeraldDark = ColorProvider(Color(0xFF172321))
+private val ElevatedEmeraldDark = ColorProvider(Color(0xFF20302C))
+private val PrimaryEmerald = ColorProvider(Color(0xFF284139))
+private val AccentWasabi = ColorProvider(Color(0xFF809076))
+private val TextPrimary = ColorProvider(Color(0xFFEFF3F0))
+private val TextMuted = ColorProvider(Color(0xFFA7B5AB))
+private val IncomeEmerald = ColorProvider(Color(0xFF52B788))
+private val ExpenseCoral = ColorProvider(Color(0xFFE57373))
 
 internal data class WidgetSnapshotData(
     val availableCash: Long,
@@ -151,14 +153,14 @@ private fun WidgetErrorContent(context: Context, title: String) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(BgNavy)
+            .background(BgNoirDeVigne)
             .padding(14.dp)
             .clickable(actionStartActivity(launchAppIntent(context, "home"))),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, style = TextStyle(color = TextMuted, fontSize = 11.sp))
         Spacer(GlanceModifier.height(4.dp))
-        Text("Ketuk untuk membuka FINORA", style = TextStyle(color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium))
+        Text("Ketuk untuk membuka FINORA", style = TextStyle(color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium))
     }
 }
 
@@ -178,16 +180,16 @@ private fun BalanceOverviewContent(context: Context, data: WidgetSnapshotData) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(BgNavy)
+            .background(BgNoirDeVigne)
             .padding(14.dp)
             .clickable(actionStartActivity(launchAppIntent(context, "home"))),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("FINORA · Saldo Tersedia", style = TextStyle(color = TextMuted, fontSize = 11.sp))
+        Text("FINORA · Saldo Tersedia", style = TextStyle(color = AccentWasabi, fontSize = 11.sp))
         Spacer(GlanceModifier.height(4.dp))
         Text(
             Formatters.formatIdr(data.availableCash, data.maskAmounts),
-            style = TextStyle(color = TextWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            style = TextStyle(color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         )
         Spacer(GlanceModifier.height(8.dp))
         Row(modifier = GlanceModifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
@@ -217,7 +219,7 @@ class MonthlyBudgetWidget : GlanceAppWidget() {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(BgNavy)
+                    .background(BgNoirDeVigne)
                     .padding(14.dp)
                     .clickable(actionStartActivity(launchAppIntent(context, "budget"))),
                 verticalAlignment = Alignment.CenterVertically
@@ -226,12 +228,12 @@ class MonthlyBudgetWidget : GlanceAppWidget() {
                 Spacer(GlanceModifier.height(4.dp))
                 Text(
                     if (data.budgetLimit > 0L) "Terpakai $pct%" else "Belum diatur",
-                    style = TextStyle(color = AccentViolet, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    style = TextStyle(color = AccentWasabi, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 )
                 Spacer(GlanceModifier.height(4.dp))
                 Text(
                     "Keluar: ${Formatters.formatIdr(data.budgetSpent, data.maskAmounts)}",
-                    style = TextStyle(color = TextWhite, fontSize = 12.sp)
+                    style = TextStyle(color = TextPrimary, fontSize = 12.sp)
                 )
             }
         }
@@ -247,13 +249,14 @@ class QuickActionsWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             Row(
-                modifier = GlanceModifier.fillMaxSize().background(BgNavy).padding(10.dp),
+                modifier = GlanceModifier.fillMaxSize().background(BgNoirDeVigne).padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 WidgetActionChip(
                     label = "- Keluar",
-                    color = ExpenseRose,
+                    color = ExpenseCoral,
+                    bg = SurfaceEmeraldDark,
                     modifier = GlanceModifier.defaultWeight(),
                     intent = launchAppIntent(context, "transactions", TransactionType.EXPENSE.name)
                 )
@@ -261,13 +264,15 @@ class QuickActionsWidget : GlanceAppWidget() {
                 WidgetActionChip(
                     label = "+ Masuk",
                     color = IncomeEmerald,
+                    bg = PrimaryEmerald,
                     modifier = GlanceModifier.defaultWeight(),
                     intent = launchAppIntent(context, "transactions", TransactionType.INCOME.name)
                 )
                 Spacer(GlanceModifier.width(6.dp))
                 WidgetActionChip(
                     label = "Transfer",
-                    color = AccentViolet,
+                    color = AccentWasabi,
+                    bg = ElevatedEmeraldDark,
                     modifier = GlanceModifier.defaultWeight(),
                     intent = launchAppIntent(context, "transactions", TransactionType.TRANSFER.name)
                 )
@@ -277,10 +282,16 @@ class QuickActionsWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun WidgetActionChip(label: String, color: ColorProvider, modifier: GlanceModifier, intent: Intent) {
+private fun WidgetActionChip(
+    label: String,
+    color: ColorProvider,
+    bg: ColorProvider,
+    modifier: GlanceModifier,
+    intent: Intent
+) {
     Box(
         modifier = modifier
-            .background(SurfaceSlate)
+            .background(bg)
             .padding(vertical = 10.dp, horizontal = 6.dp)
             .clickable(actionStartActivity(intent)),
         contentAlignment = Alignment.Center
@@ -305,18 +316,18 @@ class UpcomingBillsWidget : GlanceAppWidget() {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(BgNavy)
+                    .background(BgNoirDeVigne)
                     .padding(14.dp)
                     .clickable(actionStartActivity(launchAppIntent(context, "subscriptions")))
             ) {
-                Text("FINORA · Tagihan Mendatang", style = TextStyle(color = TextMuted, fontSize = 11.sp))
+                Text("FINORA · Tagihan Mendatang", style = TextStyle(color = AccentWasabi, fontSize = 11.sp))
                 Spacer(GlanceModifier.height(6.dp))
                 if (data.upcomingBills.isEmpty()) {
-                    Text("Tidak ada tagihan aktif.", style = TextStyle(color = TextWhite, fontSize = 12.sp))
+                    Text("Tidak ada tagihan aktif.", style = TextStyle(color = TextPrimary, fontSize = 12.sp))
                 } else {
                     data.upcomingBills.forEach { (name, detail) ->
                         Row(modifier = GlanceModifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text(name, style = TextStyle(color = TextWhite, fontSize = 12.sp, fontWeight = FontWeight.Medium), modifier = GlanceModifier.defaultWeight())
+                            Text(name, style = TextStyle(color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium), modifier = GlanceModifier.defaultWeight())
                             Text(detail, style = TextStyle(color = TextMuted, fontSize = 11.sp))
                         }
                     }
@@ -342,15 +353,15 @@ class FinancialSnapshotWidget : GlanceAppWidget() {
             Column(
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .background(BgNavy)
+                    .background(BgNoirDeVigne)
                     .padding(14.dp)
                     .clickable(actionStartActivity(launchAppIntent(context, "home")))
             ) {
-                Text("FINORA · Ringkasan Finansial", style = TextStyle(color = TextMuted, fontSize = 11.sp))
+                Text("FINORA · Ringkasan Finansial", style = TextStyle(color = AccentWasabi, fontSize = 11.sp))
                 Spacer(GlanceModifier.height(6.dp))
-                SnapshotRow("Saldo Kas", Formatters.formatIdr(data.availableCash, data.maskAmounts), TextWhite)
+                SnapshotRow("Saldo Kas", Formatters.formatIdr(data.availableCash, data.maskAmounts), TextPrimary)
                 SnapshotRow("Masuk Bulan Ini", Formatters.formatIdr(data.monthIncome, data.maskAmounts, true), IncomeEmerald)
-                SnapshotRow("Keluar Bulan Ini", Formatters.formatIdr(-data.monthExpense, data.maskAmounts), ExpenseRose)
+                SnapshotRow("Keluar Bulan Ini", Formatters.formatIdr(-data.monthExpense, data.maskAmounts), ExpenseCoral)
                 SnapshotRow("Liabilitas", Formatters.formatIdr(data.liabilities, data.maskAmounts), TextMuted)
             }
         }

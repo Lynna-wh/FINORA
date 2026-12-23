@@ -109,17 +109,29 @@ class RecurringAndReminderWorker(
             }
         }
 
-        fun showLocalNotification(context: Context, id: Int, title: String, body: String) {
+        suspend fun showLocalNotification(context: Context, id: Int, title: String, body: String) {
             ensureNotificationChannel(context)
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notif = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title)
-                .setContentText(body)
+                .setContentText(maskNotificationBody(body, hideAmounts = shouldMaskAmounts(context)))
                 .setAutoCancel(true)
                 .build()
             mgr.notify(id, notif)
         }
+
+        /** Masks IDR amounts from notification text when privacy hiding is active. */
+        fun maskNotificationBody(body: String, hideAmounts: Boolean): String {
+            if (!hideAmounts) return body
+            val masked = body.replace(Regex("(-?Rp\\s?[\\d.,]+|\\b\\d[\\d.,]{3,}\\b)"), "Rp••••••")
+            return "FINORA · $masked"
+        }
+
+        internal suspend fun shouldMaskAmounts(context: Context): Boolean = runCatching {
+            val db = (context.applicationContext as? FinoraApp)?.database
+            db?.dao()?.getSettings()?.hideAmounts ?: true
+        }.getOrDefault(true)
 
         fun showBillNotificationWithActions(
             context: Context,

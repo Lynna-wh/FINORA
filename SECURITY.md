@@ -1,8 +1,12 @@
 # Arsitektur Keamanan & Privasi FINORA (v1.1)
 
 > **Catatan Kebijakan Rilis Saat Ini (`SECURITY_PRIVACY.md` — Menggantikan Status PIN Aktif):**
-> **App-level PIN & pembukaan kunci Biometrik yang bergantung pada PIN berstatus DEFERRED (`APP_PIN_FEATURE_ENABLED = false`).**
+> **App-level PIN & pembukaan kunci Biometrik yang bergantung pada PIN berstatus DEFERRED (`APP_PIN_FEATURE_ENABLED = false`) pada aplikasi Android native.**
 > Startup, resume, navigasi, process recreation, widget Glance, dan aksi notifikasi **tidak** memblokir atau meminta PIN dalam aplikasi; nilai legacy PIN/biometrik diabaikan secara aman dan non-destruktif tanpa menghapus data pengguna.
+>
+> **Cakupan per platform:**
+> - **Android native (`android/`)**: App PIN dan biometrik bergantung PIN DITANGGUHKAN. Perlindungan yang aktif: `FLAG_SECURE` (opsional), `hideAmounts`, cadangan terenkripsi AES-256-GCM, validasi impor/pemulihan, masking nominal pada widget & notifikasi, `NotificationActionReceiver` `exported="false"`, serta `PendingIntent.FLAG_IMMUTABLE`.
+> - **Pratinjau Web (`src/`)**: memiliki fitur kunci PIN PBKDF2 tersendiri yang aktif di pratinjau web; dokumentasi di bawah adalah catatan historis/desain untuk perilaku tersebut.
 > Perlindungan independen tetap **AKTIF**: `FLAG_SECURE`, `hideAmounts`, enkripsi cadangan terautentikasi (`BackupCryptoManager` AES-256-GCM + SHA-256), `NotificationActionStore`, `NotificationActionReceiver` (`exported="false"` + `FLAG_IMMUTABLE`), validasi SAF/impor, dan arsitektur offline-first tanpa izin `INTERNET`.
 > Bagian di bawah ini tetap dipertahankan sebagai catatan historis desain P0.
 

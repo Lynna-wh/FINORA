@@ -20,6 +20,9 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertAccount(account: AccountEntity)
 
+    @Query("DELETE FROM accounts WHERE id = :id")
+    suspend fun deleteAccountById(id: String)
+
     @Query("UPDATE accounts SET cachedBalance = :balance, updatedAt = :updatedAt WHERE id = :accountId")
     suspend fun updateCachedBalance(accountId: String, balance: Long, updatedAt: Long)
 
@@ -29,11 +32,47 @@ interface FinoraDao {
     @Query("SELECT * FROM categories ORDER BY name ASC")
     suspend fun getAllCategories(): List<CategoryEntity>
 
+    @Query("SELECT * FROM categories WHERE id = :id LIMIT 1")
+    suspend fun getCategoryById(id: String): CategoryEntity?
+
     @Upsert
     suspend fun upsertCategory(category: CategoryEntity)
 
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun deleteCategoryById(id: String)
+
     @Query("SELECT COUNT(*) FROM categories")
     suspend fun getCategoryCount(): Int
+
+    @Query("SELECT COUNT(*) FROM categories WHERE parentId = :categoryId")
+    suspend fun countChildCategories(categoryId: String): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE accountId = :accountId OR destinationAccountId = :accountId")
+    suspend fun countTransactionsForAccount(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM debts WHERE accountId = :accountId")
+    suspend fun countDebtsForAccount(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM subscriptions WHERE accountId = :accountId")
+    suspend fun countSubscriptionsForAccount(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM recurring_transactions WHERE accountId = :accountId OR destinationAccountId = :accountId")
+    suspend fun countRecurringForAccount(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM savings_contributions WHERE sourceAccountId = :accountId OR destinationAccountId = :accountId")
+    suspend fun countSavingsContributionsForAccount(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :categoryId OR subcategoryId = :categoryId")
+    suspend fun countTransactionsForCategory(categoryId: String): Int
+
+    @Query("SELECT COUNT(*) FROM budgets WHERE categoryId = :categoryId")
+    suspend fun countBudgetsForCategory(categoryId: String): Int
+
+    @Query("SELECT COUNT(*) FROM subscriptions WHERE categoryId = :categoryId")
+    suspend fun countSubscriptionsForCategory(categoryId: String): Int
+
+    @Query("SELECT COUNT(*) FROM recurring_transactions WHERE categoryId = :categoryId")
+    suspend fun countRecurringForCategory(categoryId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCategories(categories: List<CategoryEntity>)
@@ -127,8 +166,20 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertSavingsGoal(goal: SavingsGoalEntity)
 
+    @Query("SELECT * FROM savings_contributions ORDER BY dateMillis DESC")
+    fun observeSavingsContributions(): Flow<List<SavingsContributionEntity>>
+
     @Query("SELECT * FROM savings_contributions")
     suspend fun getAllSavingsContributions(): List<SavingsContributionEntity>
+
+    @Query("SELECT COUNT(*) FROM savings_contributions WHERE goalId = :goalId")
+    suspend fun countSavingsContributionsForGoal(goalId: String): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE savingsGoalId = :goalId")
+    suspend fun countTransactionsForSavingsGoal(goalId: String): Int
+
+    @Query("DELETE FROM savings_goals WHERE id = :id")
+    suspend fun deleteSavingsGoalById(id: String)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSavingsContribution(contribution: SavingsContributionEntity)
@@ -145,8 +196,20 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertDebt(debt: DebtEntity)
 
+    @Query("DELETE FROM debts WHERE id = :id")
+    suspend fun deleteDebtById(id: String)
+
+    @Query("SELECT * FROM debt_payments ORDER BY dateMillis DESC")
+    fun observeDebtPayments(): Flow<List<DebtPaymentEntity>>
+
     @Query("SELECT * FROM debt_payments")
     suspend fun getAllDebtPayments(): List<DebtPaymentEntity>
+
+    @Query("SELECT COUNT(*) FROM debt_payments WHERE debtId = :debtId")
+    suspend fun countDebtPaymentsForDebt(debtId: String): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE debtId = :debtId")
+    suspend fun countTransactionsForDebt(debtId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertDebtPayment(payment: DebtPaymentEntity)
@@ -191,10 +254,16 @@ interface FinoraDao {
     suspend fun insertAttachments(attachments: List<AttachmentEntity>)
 
     @Query("SELECT * FROM backup_metadata ORDER BY createdAt DESC")
+    fun observeBackupMetadata(): Flow<List<BackupMetadataEntity>>
+
+    @Query("SELECT * FROM backup_metadata ORDER BY createdAt DESC")
     suspend fun getAllBackupMetadata(): List<BackupMetadataEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBackupMetadata(meta: BackupMetadataEntity)
+
+    @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC")
+    fun observeAuditLogs(): Flow<List<AuditLogEntity>>
 
     @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC")
     suspend fun getAllAuditLogs(): List<AuditLogEntity>
@@ -233,11 +302,26 @@ interface FinoraDao {
     @Upsert
     suspend fun upsertSubscription(sub: SubscriptionBillEntity)
 
+    @Query("DELETE FROM subscriptions WHERE id = :id")
+    suspend fun deleteSubscriptionById(id: String)
+
+    @Query("SELECT COUNT(*) FROM subscription_payments WHERE subscriptionId = :subscriptionId")
+    suspend fun countSubscriptionPaymentsForSubscription(subscriptionId: String): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE subscriptionBillId = :subscriptionId")
+    suspend fun countTransactionsForSubscription(subscriptionId: String): Int
+
+    @Query("SELECT * FROM subscription_price_history ORDER BY effectiveAt DESC")
+    fun observeSubscriptionPriceHistory(): Flow<List<SubscriptionPriceHistoryEntity>>
+
     @Query("SELECT * FROM subscription_price_history")
     suspend fun getAllSubscriptionPriceHistory(): List<SubscriptionPriceHistoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubscriptionPriceHistory(history: SubscriptionPriceHistoryEntity)
+
+    @Query("SELECT * FROM subscription_payments ORDER BY paidAt DESC")
+    fun observeSubscriptionPayments(): Flow<List<SubscriptionPaymentEntity>>
 
     @Query("SELECT * FROM subscription_payments")
     suspend fun getAllSubscriptionPayments(): List<SubscriptionPaymentEntity>

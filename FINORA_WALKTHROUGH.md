@@ -2191,3 +2191,88 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 **Export:** `review_exports/FINAL_STAGE_2_REVIEW_20261222_011500/` — 66 entries, 309,227 bytes, SHA-256 `df597f765f403d82b5a7a3f7af851726b957e848a8e86cc69630f9ab26844050`, CRC PASS, 65/65 manifest checksums verified, 0 duplicates, 0 missing/extra.
 
 **Status:** `TARGETED REMEDIATION COMPLETE — READY FOR INDEPENDENT RE-AUDIT`. No commit, push, tag, release, or AI Studio sync. Stage 3 not started.
+
+---
+
+## STAGE 3 — FINAL IMPLEMENTATION, REMEDIATION & VERIFICATION (2026-12-23)
+
+**Konteks:** Melanjutkan working tree lokal tanpa commit/push/reset. HEAD tetap `1f73b6d54a0acda561390b6e348f6654e5d8783e` (cabang `main`).
+
+**Temuan audit sumber:** Route `ALL_STUB_ROUTES` dan layar placeholder ("Modul … sedang disiapkan") masih aktif untuk M07, M08, M10–M15, M17–M21; route `TRANSACTIONS`, `REPORTS`, `SUBSCRIPTIONS` hanya judul tanpa data/aksi. Kompilasi sukses bukan bukti modul selesai.
+
+**Remediasi:**
+- Seluruh placeholder dihapus; 11+ layar nyata ditambahkan di `ui/modules/` dengan Compose/Material 3, `FinoraViewModel` + `FinoraRepository`, dan mesin domain (`FinancialEngine`, `PlanningEngine`, `DocumentExporters`).
+- `TransactionsScreen` (pencatatan/refund/hapus), `DebtsScreen` (pokok/bunga/pembayaran), `SubscriptionsScreen`, `AnalyticsScreen`, `ReportsScreen` (ekspor PDF/CSV), `ImportExportScreen` (SAF + pratinjau + dedup), `BackupRestoreScreen` (SAF + validasi), `NotificationsScreen`, `SearchScreen` (`FinoraSearchCoordinator`), `FinancialCalendarScreen`, `EmergencyFundScreen`, `CashFlowForecastScreen`, `NetWorthHistoryScreen`, `DebtPayoffScreen`.
+- `FinoraViewModel`: `searchCorpus` StateFlow; proyeksi arus kas 90 hari.
+- `ModulesHubScreen` diselaraskan ke pemetaan kanonik (M21 Widget, M22 Notification Actions, M23 Modules Hub).
+- Tes baru `Stage3ModulesUnitTest.kt` (11 tes).
+
+**Verifikasi:**
+```bash
+./gradlew :app:clean :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain
+```
+`BUILD SUCCESSFUL` (56 tasks) · KSP PASS · Unit test **83/83 lulus** · Instrumentation compile PASS · Instrumentation runtime **NOT RUN** (tidak ada emulator/perangkat).
+
+**APK:** `android/app/build/outputs/apk/debug/app-debug.apk` · 22,921,722 bytes · SHA-256 `bbbf8edaca86c6c77884ec2dd4366f77a08198c2037b8b7eeac9a5dd7dc650b5` · `com.finora.finance` v2/1.1.0 · minSdk 26 / targetSdk 35.
+
+**Deliverable tunggal:** `review_exports/FINORA_STAGE_3_FINAL_REVIEW.zip`.
+
+**Status:** `STAGE 3 COMPLETE AT SOURCE LEVEL — PENDING DEVICE RUNTIME VERIFICATION`. Tidak ada commit, push, tag, release, atau sinkronisasi.
+
+---
+
+## STAGE 3 — TARGETED FINAL REMEDIATION (2026-12-23, sesi lanjutan)
+
+**Temuan audit independen yang diperbaiki di kode:**
+1. **Pemetaan modul kanonik:** `ModulesHubScreen` hanya 20 entri dan salah menomori M12–M16 serta menyalahartikan M22/M23. Dibuat registry tunggal `ui/navigation/FinoraModuleRegistry.kt` berisi tepat 23 identitas M01–M23 sesuai README.md; `ModulesHubScreen` dirender dari registry; M22 = AppWidget (tanpa route), M23 = NotificationActionReceiver (tanpa route), Pusat Modul bukan modul.
+2. **Presisi APR → bps:** dihapus konversi `Double` di `DebtsScreen.kt`; dibuat `domain/engine/InterestRateParser.kt` berbasis `BigDecimal` (maks 100%, 2 desimal, `,` atau `.`, 1 bps presisi, validasi error). Kedua dialog utang dan format pelunasan memakai parser ini.
+3. **Privasi notifikasi:** `RecurringAndReminderWorker.maskNotificationBody` menutup nominal IDR saat `hideAmounts` aktif.
+4. **Tes baru:** `ModuleRegistryAndRateConversionTest.kt` (13 tes) dan `NotificationSchedulingAndPrivacyTest.kt` (5 tes).
+
+**Verifikasi akhir:**
+```bash
+./gradlew :app:clean :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain
+```
+`BUILD SUCCESSFUL` (56 tasks) · KSP PASS · Unit test **101/101 lulus (0 gagal, 0 dilewati)** · Instrumentation compile PASS · Instrumentation runtime **NOT RUN — ENVIRONMENT UNAVAILABLE**.
+
+**APK final:** 22,921,722 bytes · SHA-256 `acca64599a6950f0e19070ea64fce52a69e82327dd04a934d103d80354b50546` · `com.finora.finance` v2/1.1.0.
+
+**Laporan otoritatif tunggal:** `FINORA_STAGE_3_FINAL_REVIEW_REPORT.md` (laporan Stage 3 lama tidak disertakan dalam ZIP akhir). Tidak ada commit, push, tag, release, atau sinkronisasi.
+
+---
+
+## STAGE 3 — FINAL ACCEPTANCE REMEDIATION (2026-12-23, sesi lanjutan)
+
+**Perbaikan terarah (tanpa implementasi ulang):**
+- **Pusat Modul M22/M23:** fallback `mod.route ?: FinoraRoutes.NOTIFICATIONS` dihapus. `FinoraModuleRegistry.hubTarget()` mengembalikan `Navigate(route)` untuk M01–M21, serta dialog penjelasan jujur untuk M22 (widget dikelola dari launcher layar utama) dan M23 (aksi dipicu dari notifikasi: Tandai Lunas, Tunda 24 Jam, Catat Pembayaran, Lihat Detail). Tidak ada route/layar palsu dibuat.
+- **README & SECURITY:** cakupan per platform ditegaskan — Android native: App PIN & biometrik bergantung PIN DITANGGUHKAN (`APP_PIN_FEATURE_ENABLED = false`); perlindungan aktif FLAG_SECURE, hideAmounts, cadangan terenkripsi, validasi impor/pemulihan, masking notifikasi/widget, `exported="false"` + `FLAG_IMMUTABLE`; pratinjau web memiliki PIN PBKDF2 tersendiri. Dokumentasi desain PIN historis di SECURITY.md tetap dipertahankan.
+- **Kebersihan paket:** `report.md` lama (audit pra-Stage 3) dikecualikan dari ZIP akhir (tidak dihapus dari proyek).
+
+**Verifikasi akhir:**
+```bash
+./gradlew :app:clean :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain
+```
+`BUILD SUCCESSFUL` (56 tasks) · KSP PASS · Unit test **103/103 lulus** (10 suite, 0 gagal, 0 dilewati, 0 error; bukti XML Gradle) · Instrumentation compile PASS · Instrumentation runtime **NOT RUN — ENVIRONMENT UNAVAILABLE**.
+
+**APK final:** 22,938,106 bytes · SHA-256 `da0ebac5036a3757005a08742d8da262e2a73b3b0f6d0d3977617b73995fe692` · `com.finora.finance` v2/1.1.0 · minSdk 26 / targetSdk 35.
+
+**Status:** `STAGE 3 READY FOR FINAL INDEPENDENT REVIEW — DEVICE RUNTIME VERIFICATION PENDING`. Tidak ada commit, push, tag, release, atau sinkronisasi.
+
+---
+
+## STAGE 3 — FINAL MICRO-REMEDIATION (2026-12-23, sesi lanjutan)
+
+**Tiga temuan reviewer terakhir diperbaiki:**
+1. **M22 (widget):** klaim privasi "PIN" dihapus dari penjelasan hub; kini menyatakan nominal widget mengikuti pengaturan sembunyikan nominal aktif dan penyamaran aman bila pengaturan tidak tersedia. Android App PIN tetap ditangguhkan (`APP_PIN_FEATURE_ENABLED = false`).
+2. **M23 (aksi notifikasi):** deskripsi hub diselaraskan dengan perilaku nyata — Tandai Lunas langsung menjalankan pelunasan tagihan, Tunda 24 Jam langsung menunda, Catat Pembayaran membuka alur pencatatan transaksi, Lihat Detail membuka tujuan navigasi; idempoten, tanpa klaim langkah konfirmasi tambahan atau pencatatan buku besar untuk setiap aksi. Logika notifikasi tidak diubah.
+3. **Bukti tes:** ringkasan eksekutif laporan diperbaiki dari 101 ke **103 tes (10 suite, 103 lulus, 0 gagal, 0 dilewati, 0 error)** berdasarkan XML Gradle aktual; XML mentah disertakan di ZIP (`test-evidence/unit-test-results/`) dan `UNIT_TEST_SUMMARY.txt` diregenerasi dari XML tersebut.
+
+**Verifikasi akhir:**
+```bash
+./gradlew :app:clean :app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin --no-daemon --stacktrace --console=plain
+```
+`BUILD SUCCESSFUL` (56 tasks) · KSP PASS · Unit test **103/103** (bukti XML) · Instrumentation compile PASS · Instrumentation runtime **NOT RUN — ENVIRONMENT UNAVAILABLE**.
+
+**APK final:** 22,938,106 bytes · SHA-256 `0b70c71b2a42d975bf190bb233c063c42c2a3bf96849551fdb2b98fafde6db8d` · `com.finora.finance` v2/1.1.0 · minSdk 26 / targetSdk 35.
+
+**Status:** `STAGE 3 READY FOR FINAL INDEPENDENT APPROVAL — DEVICE RUNTIME VERIFICATION PENDING`. Tidak ada commit, push, tag, release, atau sinkronisasi.
