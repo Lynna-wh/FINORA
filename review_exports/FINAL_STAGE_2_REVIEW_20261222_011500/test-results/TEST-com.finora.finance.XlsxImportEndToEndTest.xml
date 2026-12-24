@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.XlsxImportEndToEndTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-12-21T17:01:11" hostname="LYNN-ORIGIN" time="0.268">
+  <properties/>
+  <testcase name="endToEndTruncatedArchiveIsRejectedSafely" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.001"/>
+  <testcase name="formulaSanitizationAppliesToImportedCellValues" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.008"/>
+  <testcase name="endToEndOversizedBinaryEntryIsRejected" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.064"/>
+  <testcase name="multipleLegitimateBinaryPartsAreNotRejected" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.003"/>
+  <testcase name="endToEndCumulativeDecompressedLimitIsRejected" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.134"/>
+  <testcase name="endToEndOversizedXmlEntryIsRejected" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.056"/>
+  <testcase name="validWorkbookWithBinaryMediaImportsEndToEnd" classname="com.finora.finance.XlsxImportEndToEndTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.FinancialEngineTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-24T11:19:10" hostname="LYNN-ORIGIN" time="0.201">
+  <properties/>
+  <testcase name="benchmarkEngineAtScale1k10kAnd50k" classname="com.finora.finance.FinancialEngineTest" time="0.188"/>
+  <testcase name="verifyReconciliationDetectsMismatchDuplicateAndOrphan" classname="com.finora.finance.FinancialEngineTest" time="0.005"/>
+  <testcase name="verifyIndonesianFormattersAndCsvFormulaSanitization" classname="com.finora.finance.FinancialEngineTest" time="0.005"/>
+  <testcase name="verifyRefundLedgerVoidedExclusionAndNetSummaryMath" classname="com.finora.finance.FinancialEngineTest" time="0.001"/>
+  <testcase name="verifyMasterPlanRupiahWalkthroughAndInvariants" classname="com.finora.finance.FinancialEngineTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

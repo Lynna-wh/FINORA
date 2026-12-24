@@ -1,0 +1,14 @@
+# APK VERIFICATION — XLSX REMEDIATION REBUILD
+
+path: D:\Ghost Project\AI STUDIO\FINORA\android\app\build\outputs\apk\debug\app-debug.apk
+size_bytes: 22550342
+sha256: 42f91c787689cdcbda46fc4eaa322c923fd16e635194af0b5dce9d8c8eb99996
+built_at: Tue Dec 22 00:33:26 2026
+package: com.finora.finance
+versionCode: 2
+versionName: 1.1.0
+minSdk: 26
+targetSdk: 35
+internet_permission: ABSENT (verified via aapt2 dump badging)
+other_permissions: POST_NOTIFICATIONS, USE_BIOMETRIC, USE_FINGERPRINT, WAKE_LOCK, ACCESS_NETWORK_STATE, RECEIVE_BOOT_COMPLETED, FOREGROUND_SERVICE, com.finora.finance.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+note: APK binary itself is NOT included in the source ZIP; only metadata + hash evidence.

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.Stage2DomainAndDataUnitTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:34:49" hostname="LYNN-ORIGIN" time="0.26">
+  <properties/>
+  <testcase name="verifyCsvSignedNumbersUnicodeNewlinesFormulaExportAndRoundTrip" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.017"/>
+  <testcase name="verifyFinancialOverflowSafetyAndExtendedReconciliationAudit" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.005"/>
+  <testcase name="verifyCategoryBreakdownMonthlyTrendAndBudgetEvaluationWithRefundAndTransferExclusion" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.007"/>
+  <testcase name="verifyCsvImportParsingSanitizationDuplicateDetectionAndRowErrorReporting" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.003"/>
+  <testcase name="verifyCalendarAggregationNetWorthSeriesAndGlobalSearchAcrossAllModules" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.006"/>
+  <testcase name="verifySingleFlightMutationExecutorPreventsDuplicateTapsAndPropagatesCancellation" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.015"/>
+  <testcase name="verifyMonthEndRecurrenceClampingAndAnchorRestoration" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.0"/>
+  <testcase name="verifyBackupCodecCompletenessFkRejectionAndCancellableHelper" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.144"/>
+  <testcase name="verifyBackupCodecRoundTripV2CompatibilityAndIntegrityRejection" classname="com.finora.finance.Stage2DomainAndDataUnitTest" time="0.063"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

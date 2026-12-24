@@ -1,0 +1,24 @@
+# FINAL ZIP VERIFICATION — OUTSIDE-ARCHIVE RECORD
+
+archive: D:\Ghost Project\AI STUDIO\FINORA\review_exports\FINAL_STAGE_2_REVIEW_20261222_011500\FINORA_STAGE_2_SOURCE_REVIEW.zip
+archive_size_bytes: 309227
+archive_sha256: df597f765f403d82b5a7a3f7af851726b957e848a8e86cc69630f9ab26844050
+
+total_zip_entries: 66
+total_unique_paths: 66
+total_manifest_entries: 65   (all entries except the manifest itself)
+manifest_self_hash: 40d0cdc1d4cdbf3f6ee49387cc540a829906b4e0f8de519cb8665a299bef5db4
+manifest_included_in_zip: True
+
+missing_manifest_entries: 0 []
+extra_manifest_entries: 0 []
+duplicate_zip_paths: 0 []
+sha256_mismatches: 0 []
+zip_crc_integrity: PASS
+manifest_bytes_verified_against_extracted_content: 65/65
+
+zip_own_hash_inside_zip: NO (recorded here only, avoids circular dependency)
+apk_binary_inside_zip: False
+previous_export_archives_inside_zip: False
+secret_files_inside_zip: []
+test_xml_files_inside_zip: 7

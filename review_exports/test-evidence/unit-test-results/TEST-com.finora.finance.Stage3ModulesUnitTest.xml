@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.Stage3ModulesUnitTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-12-24T11:19:12" hostname="LYNN-ORIGIN" time="0.006">
+  <properties/>
+  <testcase name="m19_forecastCoversRequestedHorizonDaysAndTracksPoints" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <testcase name="m14_globalSearchFindsAcrossModules" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <testcase name="m14_globalSearchEmptyQueryReturnsNothing" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.0"/>
+  <testcase name="m20_netWorthHistorySeriesAlwaysIncludesLiveCurrentPoint" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <testcase name="m18_emergencyFundConfigClampsTargetMonths" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.0"/>
+  <testcase name="m21_settledDebtsAreExcludedFromPlan" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.0"/>
+  <testcase name="financialPositionUsesAssetsMinusLiabilities" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <testcase name="m19_forecastWithZeroAccountsStillReturnsPoints" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.0"/>
+  <testcase name="m21_debtPayoffAvalancheTargetsHighestInterestFirst" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <testcase name="m21_debtPayoffSnowballTargetsSmallestBalanceFirst" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.0"/>
+  <testcase name="m17_calendarAggregatesSourcesWithinRange" classname="com.finora.finance.Stage3ModulesUnitTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

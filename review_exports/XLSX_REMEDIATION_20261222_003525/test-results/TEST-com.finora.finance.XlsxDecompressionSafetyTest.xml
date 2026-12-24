@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.XlsxDecompressionSafetyTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:34:48" hostname="LYNN-ORIGIN" time="0.467">
+  <properties/>
+  <testcase name="xmlAndBinaryPartsCombinedCannotExceedTotalDecompressedLimit" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.185"/>
+  <testcase name="oversizedXmlEntryIsRejectedByPerEntryLimit" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.062"/>
+  <testcase name="cumulativeBinaryEntriesCannotBypassTotalDecompressedLimit" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.133"/>
+  <testcase name="entryCountCapIsEnforcedRegardlessOfEntryKind" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.01"/>
+  <testcase name="validArchiveWithBinaryPartsSucceedsAndRetainsOnlyXmlEntries" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.013"/>
+  <testcase name="oversizedBinaryEntryIsRejectedByPerEntryLimit" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.056"/>
+  <testcase name="formulaSanitizationBehaviourIsPreserved" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.003"/>
+  <testcase name="truncatedArchiveFailsSafelyWithoutEscapingNonIllegalArgumentErrors" classname="com.finora.finance.XlsxDecompressionSafetyTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

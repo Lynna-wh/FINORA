@@ -1,0 +1,28 @@
+UNIT TEST SUMMARY (generated from Gradle JUnit XML)
+====================================================
+Source of evidence : android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+Task               : :app:testDebugUnitTest
+Suites             : 10
+Tests              : 103
+Passed             : 103
+Failures           : 0
+Errors             : 0
+Skipped            : 0
+
+Per-suite (name, tests, failures, errors, skipped):
+- com.finora.finance.DesignSystemTokenTest: tests=3 failures=0 errors=0 skipped=0
+- com.finora.finance.FinancialEngineTest: tests=5 failures=0 errors=0 skipped=0
+- com.finora.finance.FoundationP0UnitTest: tests=34 failures=0 errors=0 skipped=0
+- com.finora.finance.ModuleRegistryAndRateConversionTest: tests=15 failures=0 errors=0 skipped=0
+- com.finora.finance.NotificationSchedulingAndPrivacyTest: tests=5 failures=0 errors=0 skipped=0
+- com.finora.finance.PlanningAndSecurityUnitTest: tests=6 failures=0 errors=0 skipped=0
+- com.finora.finance.Stage2DomainAndDataUnitTest: tests=9 failures=0 errors=0 skipped=0
+- com.finora.finance.Stage3ModulesUnitTest: tests=11 failures=0 errors=0 skipped=0
+- com.finora.finance.XlsxDecompressionSafetyTest: tests=8 failures=0 errors=0 skipped=0
+- com.finora.finance.XlsxImportEndToEndTest: tests=7 failures=0 errors=0 skipped=0
+
+Raw XML evidence is included in this ZIP under test-evidence/unit-test-results/.
+
+Instrumentation:
+- Compile (:app:compileDebugAndroidTestKotlin) : PASS
+- Runtime (connectedDebugAndroidTest)          : NOT RUN - ENVIRONMENT UNAVAILABLE (no emulator/device)

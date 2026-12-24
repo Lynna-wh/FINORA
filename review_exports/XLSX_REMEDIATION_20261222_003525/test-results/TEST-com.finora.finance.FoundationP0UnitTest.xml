@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.FoundationP0UnitTest" tests="34" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:34:48" hostname="LYNN-ORIGIN" time="0.441">
+  <properties/>
+  <testcase name="verifySharedPreferencesStorageFailedBackupWriteDoesNotPersistOnSubsequentSnapshotCommit" classname="com.finora.finance.FoundationP0UnitTest" time="0.013"/>
+  <testcase name="verifyPlanningEngineWorksCleanlyWithDefaultSeededEmergencyFundConfig" classname="com.finora.finance.FoundationP0UnitTest" time="0.002"/>
+  <testcase name="verifyNotificationActionStoreCommitFailurePreservesPreviousSnapshotAndPropagatesError" classname="com.finora.finance.FoundationP0UnitTest" time="0.041"/>
+  <testcase name="verifySharedPreferencesStorageFailedClearAllPreservesBothKeysAcrossSubsequentWrites" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyDismissingPersistenceErrorPreservesQuarantinedBackupForSubsequentRecoveryAndDedup" classname="com.finora.finance.FoundationP0UnitTest" time="0.029"/>
+  <testcase name="verifyScreenshotPrivacyMatrixEnforcesFlagSecureOnLoadingAndDbErrorWithoutPinLock" classname="com.finora.finance.FoundationP0UnitTest" time="0.005"/>
+  <testcase name="verifyDeferredPin_databaseErrorsUseErrorScreenWithoutPinLockAndRecoverCleanly" classname="com.finora.finance.FoundationP0UnitTest" time="0.177"/>
+  <testcase name="verifyPartialCompletedTokenRecoversAcrossOrderingCurrentPendingAndProcessRecreation" classname="com.finora.finance.FoundationP0UnitTest" time="0.018"/>
+  <testcase name="verifyNotificationActionStoreCorruptedJsonQuarantinesOriginalAndRecoversValidEntriesSafely" classname="com.finora.finance.FoundationP0UnitTest" time="0.002"/>
+  <testcase name="verifyDeferredPin_freshLegacyPinBiometricAndKeystoreNeverLockApp" classname="com.finora.finance.FoundationP0UnitTest" time="0.006"/>
+  <testcase name="verifyLightSystemBarDarkScrimHasNonZeroContrastAndNotificationTokenIsDeterministic" classname="com.finora.finance.FoundationP0UnitTest" time="0.001"/>
+  <testcase name="verifyStartupSecurityStateDefersPinIgnoresLegacyFlagsAndPreservesDbErrorPrivacy" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyFlowRetry_singleEmissionThenFailureDoesNotResetRetryBudgetPrematurely" classname="com.finora.finance.FoundationP0UnitTest" time="0.01"/>
+  <testcase name="verifyNotificationRetryConversionPreservesIdentityContextAndClearsError" classname="com.finora.finance.FoundationP0UnitTest" time="0.002"/>
+  <testcase name="verifyDeferredPin_legacyStoredRowPreservedNonDestructivelyAndDisplaySettingsWork" classname="com.finora.finance.FoundationP0UnitTest" time="0.004"/>
+  <testcase name="verifyNotificationActionStoreConcurrentEnqueueAndCompletionIsSerializedAndLossless" classname="com.finora.finance.FoundationP0UnitTest" time="0.032"/>
+  <testcase name="verifyReconciliationDetectsOrphanedRefundParent" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyReconciliationDetectsNullWrongTypeInactiveAndOverRefundedParents" classname="com.finora.finance.FoundationP0UnitTest" time="0.003"/>
+  <testcase name="verifySharedPreferencesStorageFailedSnapshotWriteDoesNotLeakIntoSubsequentCorruptedBackupCommit" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyTopLevelRouteWhitelistValidation" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyDeferredPin_isolatedControllerReversibleContractWorksWhenExplicitlyOptedIn" classname="com.finora.finance.FoundationP0UnitTest" time="0.014"/>
+  <testcase name="verifyFlowRetry_persistentDatabaseFailureStaysRecoverableViaManualRestart" classname="com.finora.finance.FoundationP0UnitTest" time="0.01"/>
+  <testcase name="verifyPartialCompletedRecoveryWorksInMalformedOuterJsonAndRejectsPartialPending" classname="com.finora.finance.FoundationP0UnitTest" time="0.002"/>
+  <testcase name="verifyDefaultSeedSettingsEmergencyConfigAndCategoriesAreValidAndUnique" classname="com.finora.finance.FoundationP0UnitTest" time="0.001"/>
+  <testcase name="verifyNotificationPinGuardIgnoresLegacyPinAndEnforcesDbReadiness" classname="com.finora.finance.FoundationP0UnitTest" time="0.003"/>
+  <testcase name="verifySharedPreferencesStorageFailedBackupDeleteDoesNotDeleteBackupOnSubsequentSnapshotCommit" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifyFlowRetry_stableHealthySubscriptionResetsBudgetAndAllowsFutureTransientRecovery" classname="com.finora.finance.FoundationP0UnitTest" time="0.017"/>
+  <testcase name="verifyAutoLockTimeoutLogicNeverRelocksWhenAppPinDeferred" classname="com.finora.finance.FoundationP0UnitTest" time="0.0"/>
+  <testcase name="verifySharedPreferencesStorageRepeatedFailuresAndConcurrentReadsWritesNeverLeak" classname="com.finora.finance.FoundationP0UnitTest" time="0.003"/>
+  <testcase name="verifyFlowRetry_repeatedEmitThenFailSubscriptionsStopAfterConfiguredMax" classname="com.finora.finance.FoundationP0UnitTest" time="0.008"/>
+  <testcase name="verifyRealSharedPreferencesStorageWithNotificationActionStorePreservesMed04AndMed05AcrossCommitFailures" classname="com.finora.finance.FoundationP0UnitTest" time="0.002"/>
+  <testcase name="verifyFlowRetry_transientFailureFollowedByStableRecoveryPreservesNormalSettingsUpdates" classname="com.finora.finance.FoundationP0UnitTest" time="0.01"/>
+  <testcase name="verifyDeferredPin_pinMutationsBiometricUnlockAndRelockNeverLockApp" classname="com.finora.finance.FoundationP0UnitTest" time="0.008"/>
+  <testcase name="verifyFlowRetry_cancellationDuringRetryDelayAndUpstreamCancellationPropagateCleanly" classname="com.finora.finance.FoundationP0UnitTest" time="0.009"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

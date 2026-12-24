@@ -1,0 +1,11 @@
+# APK VERIFICATION
+
+- **Path:** D:\Ghost Project\AI STUDIO\FINORA\android\app\build\outputs\apk\debug\app-debug.apk
+- **Size:** 22549799 bytes
+- **SHA-256:** 0c945f4f5f9e4284aa5c8e941911bebc358412c7acb0e6cd6c2ebfdb0162b7eb
+- **Package:** com.finora.finance
+- **versionCode:** 2
+- **versionName:** 1.1.0
+- **minSdk:** 26
+- **targetSdk:** 35
+- **INTERNET permission:** MISSING (Verified - Correct)

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.ModuleRegistryAndRateConversionTest" tests="15" skipped="0" failures="0" errors="0" timestamp="2026-12-24T11:19:11" hostname="LYNN-ORIGIN" time="0.023">
+  <properties/>
+  <testcase name="aprCommaAndPeriodSeparatorsAgree" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.007"/>
+  <testcase name="aprExcessivePrecisionIsRejected" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="registryNamesMatchAuthoritativeDocumentation" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.003"/>
+  <testcase name="aprIntegerPercentConvertsExactly" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="aprOutOfRangeIsRejected" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.001"/>
+  <testcase name="aprInvalidInputsAreRejected" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="hubTargetNeverFallsBackToNotificationsForWidgetOrNotificationActions" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.002"/>
+  <testcase name="hubTargetNavigatesEveryComposeModuleToItsRegisteredRoute" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="aprTwoDecimalsConvertsExactly" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="everyNavigableModuleRouteIsRegisteredInFinoraRoutes" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.001"/>
+  <testcase name="aprFormatRoundTripsForDisplay" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.005"/>
+  <testcase name="securityPrivacyAndSettingsAreDistinctModules" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="registryHasExactly23UniqueCanonicalModulesWithoutGaps" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.001"/>
+  <testcase name="widgetAndNotificationModulesUseRealAndroidMechanisms" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <testcase name="aprOneDecimalConvertsExactly" classname="com.finora.finance.ModuleRegistryAndRateConversionTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

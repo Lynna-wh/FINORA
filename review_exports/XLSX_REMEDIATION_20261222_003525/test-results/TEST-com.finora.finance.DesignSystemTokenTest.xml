@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.finora.finance.DesignSystemTokenTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:34:48" hostname="LYNN-ORIGIN" time="0.044">
+  <properties/>
+  <testcase name="verifySpacingFollows4dpRhythmAndShapesExist" classname="com.finora.finance.DesignSystemTokenTest" time="0.042"/>
+  <testcase name="verifyDarkAndLightSemanticContrastMeetsWcagAa" classname="com.finora.finance.DesignSystemTokenTest" time="0.001"/>
+  <testcase name="verifyConfirmedBrandHexAnchorsArePreserved" classname="com.finora.finance.DesignSystemTokenTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
