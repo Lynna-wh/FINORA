@@ -324,7 +324,7 @@ object XlsxImporter {
                         "Arsip XLSX memiliki terlalu banyak entri (maksimal $MAX_ZIP_ENTRIES)."
                     }
                     val name = entry.name
-                    val retain = !entry.isDirectory && name.endsWith(".xml", ignoreCase = true)
+                    val retain = !entry.isDirectory && (name.endsWith(".xml", ignoreCase = true) || name.endsWith(".rels", ignoreCase = true))
                     // EVERY entry (XML, binary, media, directory) is drained through this same
                     // byte-accounting path, so non-XML parts cannot bypass the per-entry or
                     // cumulative decompression limits.
@@ -344,26 +344,119 @@ object XlsxImporter {
         return xmlEntries
     }
 
+    
+    
+    
+    private const val REL_TYPE_WORKSHEET = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+
     fun parseWorkbook(input: InputStream): List<SheetData> {
         val xmlEntries = scanArchive(input)
         require(xmlEntries.containsKey("xl/workbook.xml")) {
-            "Struktur workbook XLSX tidak ditemukan."
+            "Struktur workbook XLSX tidak ditemukan (xl/workbook.xml hilang)."
         }
-        val sharedStrings = xmlEntries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
-        val sheetPaths = xmlEntries.keys.filter { it.startsWith("xl/worksheets/sheet") }.sorted()
+        val relsBytes = xmlEntries["xl/_rels/workbook.xml.rels"]
+        requireNotNull(relsBytes) {
+            "Struktur relasi workbook XLSX tidak ditemukan (xl/_rels/workbook.xml.rels hilang)."
+        }
+
+        val sheetPaths = parseSheetPathsFromRels(xmlEntries["xl/workbook.xml"]!!, relsBytes)
+
         require(sheetPaths.isNotEmpty()) {
             "Workbook XLSX tidak memiliki lembar kerja."
         }
         require(sheetPaths.size <= MAX_WORKSHEETS) {
             "Jumlah lembar kerja XLSX melebihi batas maksimum ($MAX_WORKSHEETS)."
         }
+        val sharedStrings = xmlEntries["xl/sharedStrings.xml"]?.let { parseSharedStrings(it) } ?: emptyList()
         return sheetPaths.mapIndexed { idx, path ->
-            val rows = parseWorksheet(xmlEntries[path]!!, sharedStrings)
+            val bytes = xmlEntries[path] ?: throw IllegalArgumentException("Berkas lembar kerja tidak ditemukan: $path")
+            val rows = parseWorksheet(bytes, sharedStrings)
             SheetData("Sheet ${idx + 1}", rows)
         }
     }
 
-    /** Result of draining one ZIP entry: bytes retained (XML only) plus its decompressed size. */
+    private fun parseSheetPathsFromRels(workbookXml: ByteArray, relsXml: ByteArray): List<String> {
+        val rels = mutableMapOf<String, Pair<String, String>>() // id -> (target, type)
+        try {
+            val parser = newXmlPullParser()
+            parser.setInput(relsXml.inputStream(), "UTF-8")
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "Relationship") {
+                    val id = parser.getAttributeValue(null, "Id")
+                    val target = parser.getAttributeValue(null, "Target")
+                    val type = parser.getAttributeValue(null, "Type")
+                    val targetMode = parser.getAttributeValue(null, "TargetMode")
+
+                    if (id != null) {
+                        require(!type.isNullOrBlank()) {
+                            "Tipe relasi tidak boleh null atau kosong untuk ID: $id"
+                        }
+                        requireNotNull(target) { "Target relasi tidak boleh null untuk ID: $id" }
+                        require(targetMode != "External") {
+                            "Target lembar kerja eksternal tidak diizinkan: $target"
+                        }
+                        require(!target.contains("..")) {
+                            "Path traversal terdeteksi pada target relasi: $target"
+                        }
+                        val resolved = if (target.startsWith("/")) {
+                            target.removePrefix("/")
+                        } else if (target.startsWith("xl/")) {
+                            target
+                        } else {
+                            "xl/$target"
+                        }
+                        require(!rels.containsKey(id)) {
+                            "ID relasi duplikat terdeteksi: $id"
+                        }
+                        rels[id] = Pair(resolved, type!!)
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (e: XmlPullParserException) {
+            throw IllegalArgumentException("XML relasi workbook XLSX tidak valid atau rusak.", e)
+        }
+
+        val paths = mutableListOf<String>()
+        try {
+            val wbParser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
+            wbParser.setInput(workbookXml.inputStream(), "UTF-8")
+            var event = wbParser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && wbParser.name == "sheet") {
+                    var rId: String? = wbParser.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
+                    if (rId == null) {
+                        for (i in 0 until wbParser.attributeCount) {
+                            val name = wbParser.getAttributeName(i)
+                            if (name == "id" || name == "r:id" || name.endsWith(":id")) {
+                                rId = wbParser.getAttributeValue(i)
+                                break
+                            }
+                        }
+                    }
+                    require(!rId.isNullOrBlank()) {
+                        "Atribut r:id tidak ditemukan pada entri sheet."
+                    }
+                    val relPair = rels[rId]
+                    requireNotNull(relPair) {
+                        "Relasi worksheet tidak ditemukan untuk ID: $rId"
+                    }
+                    val (path, type) = relPair
+                    require(type == REL_TYPE_WORKSHEET) {
+                        "Tipe relasi tidak valid atau bukan worksheet untuk ID $rId: $type"
+                    }
+                    paths.add(path)
+                }
+                event = wbParser.next()
+            }
+        } catch (e: XmlPullParserException) {
+            throw IllegalArgumentException("XML workbook XLSX tidak valid atau rusak.", e)
+        }
+
+        return paths
+    }
+
     private class DrainedEntry(val bytes: ByteArray?, val decompressedBytes: Long)
 
     /**
