@@ -17,7 +17,6 @@ import { formatDateID, formatIDR, parseRupiahInput } from '../domain/formatters'
 import { runReconciliationAudit } from '../domain/financialEngine';
 import {
   createBackupEnvelope,
-  hashPinPBKDF2,
   validateAndParseBackupEnvelope,
   type BackupValidationResult,
 } from '../security/crypto';
@@ -54,10 +53,6 @@ export function ProfileSettingsScreen({
 }) {
   const settings = snapshot.settings;
 
-  // PIN form
-  const [newPin, setNewPin] = useState('');
-  const [pinMsg, setPinMsg] = useState<string | null>(null);
-
   // Backup & Restore state
   const [backupPassphrase, setBackupPassphrase] = useState('');
   const [restorePassphrase, setRestorePassphrase] = useState('');
@@ -75,36 +70,6 @@ export function ProfileSettingsScreen({
   const [zipLoading, setZipLoading] = useState(false);
 
   const reconReport = useMemo(() => runReconciliationAudit(snapshot), [snapshot]);
-
-  const handleSavePin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPinMsg(null);
-    if (!/^\d{6}$/.test(newPin)) {
-      setPinMsg('PIN harus terdiri dari 6 digit angka.');
-      return;
-    }
-    const { hashBase64, saltBase64 } = await hashPinPBKDF2(newPin);
-    await onUpdateSettings({
-      pinEnabled: true,
-      pinHash: hashBase64,
-      pinSalt: saltBase64,
-      pinFailedAttempts: 0,
-      pinLockedUntilMillis: null,
-    });
-    setNewPin('');
-    setPinMsg('PIN PBKDF2-SHA256 berhasil diaktifkan.');
-  };
-
-  const handleDisablePin = async () => {
-    await onUpdateSettings({
-      pinEnabled: false,
-      pinHash: null,
-      pinSalt: null,
-      pinFailedAttempts: 0,
-      pinLockedUntilMillis: null,
-    });
-    setPinMsg('Kunci PIN dinonaktifkan.');
-  };
 
   const handleExportBackup = async () => {
     setBackupMsg(null);
@@ -195,7 +160,7 @@ export function ProfileSettingsScreen({
           Profil, Keamanan & Pengaturan
         </h1>
         <p className="text-xs text-[var(--text-muted)]">
-          Preferensi lokal, PIN keamanan, cadangan terenkripsi, rekonsiliasi buku besar, dan proyek Android native
+          Preferensi lokal, cadangan terenkripsi, rekonsiliasi buku besar, dan proyek Android native
         </p>
       </div>
 
@@ -276,60 +241,15 @@ export function ProfileSettingsScreen({
             </label>
           </div>
 
-          {/* Security & PIN (M12) */}
-          <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-4">
+          {/* Security & Privacy (M12) */}
+          <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 space-y-3">
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-[var(--accent-primary)]" />
-              <h2 className="text-sm font-bold text-[var(--text-primary)]">Keamanan & Kunci PIN</h2>
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">Keamanan & Privasi</h2>
             </div>
-
-            <form onSubmit={handleSavePin} className="flex flex-wrap gap-2">
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-                placeholder={settings.pinEnabled ? 'Ganti PIN 6 digit' : 'Atur PIN 6 digit'}
-                className="flex-1 min-w-[160px] min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs tabular-nums"
-              />
-              <button
-                type="submit"
-                className="min-h-[42px] px-4 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold cursor-pointer"
-              >
-                {settings.pinEnabled ? 'Perbarui PIN' : 'Aktifkan PIN'}
-              </button>
-              {settings.pinEnabled && (
-                <button
-                  type="button"
-                  onClick={handleDisablePin}
-                  className="min-h-[42px] px-3 rounded-xl border border-[var(--border-subtle)] text-xs text-[var(--expense-color)] cursor-pointer"
-                >
-                  Nonaktifkan
-                </button>
-              )}
-            </form>
-
-            {pinMsg && <p className="text-xs text-[var(--income-color)]">{pinMsg}</p>}
-
-            <div>
-              <label className="block text-xs text-[var(--text-muted)] mb-1">
-                Kunci Otomatis Setelah Idle
-              </label>
-              <select
-                value={settings.autoLockTimeoutSec}
-                onChange={(e) =>
-                  onUpdateSettings({ autoLockTimeoutSec: Number(e.target.value) })
-                }
-                className="w-full min-h-[42px] px-3 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-xs"
-              >
-                <option value={0}>Segera saat berpindah tab</option>
-                <option value={30}>30 detik</option>
-                <option value={60}>1 menit</option>
-                <option value={300}>5 menit</option>
-                <option value={-1}>Jangan kunci otomatis</option>
-              </select>
-            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              FINORA tidak memiliki PIN aplikasi maupun kunci biometrik internal. Keamanan mengandalkan kunci layar perangkat Anda; masking nominal diatur lewat opsi &ldquo;Sembunyikan nominal Rupiah&rdquo; di atas, dan cadangan lokal dilindungi enkripsi AES-256-GCM serta checksum SHA-256.
+            </p>
           </div>
 
           {/* Native Android Project Source ZIP Delivery */}

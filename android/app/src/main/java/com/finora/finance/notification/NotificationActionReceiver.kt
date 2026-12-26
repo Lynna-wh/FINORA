@@ -4,7 +4,6 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.finora.finance.APP_PIN_FEATURE_ENABLED
 import com.finora.finance.FinoraApp
 import com.finora.finance.MainActivity
 import com.finora.finance.data.local.AppSettingsEntity
@@ -12,7 +11,6 @@ import com.finora.finance.data.repository.FinoraRepository
 import com.finora.finance.data.repository.runCatchingCancellable
 import com.finora.finance.widget.FinoraWidgetConstants
 import com.finora.finance.widget.FinoraWidgetUpdater
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -20,7 +18,7 @@ import kotlinx.coroutines.launch
 internal enum class NotificationActionOutcome {
     EXECUTED_PAID,
     EXECUTED_SNOOZED,
-    DEFERRED_PIN_LOCKED,
+    DEFERRED_SETTINGS_UNAVAILABLE,
     IGNORED_DUPLICATE_OR_ERROR,
     LAUNCH_TRANSACTIONS
 }
@@ -38,16 +36,12 @@ internal data class NotificationExecutionResult(
 
 /**
  * Security guard resolver for notification actions.
- * While [pinFeatureEnabled] is false (in-app PIN deferred), immediate execution requires only
- * readable persisted settings (non-null, no DB read error); legacy `pinEnabled` / Keystore PIN
- * flags are ignored so users are never blocked by deferred PIN state.
+ * Immediate execution requires only readable persisted settings (non-null, no DB read error).
+ * FINORA has no in-app App PIN: legacy `pinEnabled` flags are ignored and never defer actions.
  */
-internal fun resolveNotificationPinGuardState(
+internal fun resolveNotificationGuardState(
     storedSettings: AppSettingsEntity?,
-    settingsReadError: String?,
-    hasKeystorePin: Boolean,
-    keystoreReadError: String?,
-    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
+    settingsReadError: String?
 ): NotificationSecurityGuardState {
     if (settingsReadError != null) {
         return NotificationSecurityGuardState(
@@ -59,24 +53,6 @@ internal fun resolveNotificationPinGuardState(
         return NotificationSecurityGuardState(
             mustDeferOrBlockImmediateExecution = true,
             reason = "Pengaturan database belum tersedia."
-        )
-    }
-    if (!pinFeatureEnabled) {
-        return NotificationSecurityGuardState(
-            mustDeferOrBlockImmediateExecution = false,
-            reason = null
-        )
-    }
-    if (keystoreReadError != null) {
-        return NotificationSecurityGuardState(
-            mustDeferOrBlockImmediateExecution = true,
-            reason = keystoreReadError
-        )
-    }
-    if (storedSettings.pinEnabled || hasKeystorePin) {
-        return NotificationSecurityGuardState(
-            mustDeferOrBlockImmediateExecution = true,
-            reason = "Kunci PIN aktif atau terdeteksi di Keystore."
         )
     }
     return NotificationSecurityGuardState(
@@ -95,7 +71,7 @@ internal suspend fun executeNotificationActionWithGuard(
 ): NotificationExecutionResult = when (action) {
     NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID -> {
         if (guardState.mustDeferOrBlockImmediateExecution) {
-            NotificationExecutionResult(NotificationActionOutcome.DEFERRED_PIN_LOCKED)
+            NotificationExecutionResult(NotificationActionOutcome.DEFERRED_SETTINGS_UNAVAILABLE)
         } else {
             val result = runCatchingCancellable {
                 repo.markSubscriptionPaid(
@@ -118,7 +94,7 @@ internal suspend fun executeNotificationActionWithGuard(
 
     NotificationActionReceiver.ACTION_SNOOZE_REMINDER -> {
         if (guardState.mustDeferOrBlockImmediateExecution) {
-            NotificationExecutionResult(NotificationActionOutcome.DEFERRED_PIN_LOCKED)
+            NotificationExecutionResult(NotificationActionOutcome.DEFERRED_SETTINGS_UNAVAILABLE)
         } else {
             val result = runCatchingCancellable {
                 repo.snoozeSubscriptionOrReminder(
@@ -147,19 +123,16 @@ internal suspend fun executeNotificationActionWithGuard(
 }
 
 /**
- * Deterministic notification action executor preserving existing caller signature while routing
- * through fail-closed security guard evaluation.
+ * Deterministic notification action executor used by tests and the receiver.
  */
 internal suspend fun executeNotificationAction(
     repo: FinoraRepository,
-    pinEnabled: Boolean,
     action: String,
     targetKind: String,
-    targetId: String,
-    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
+    targetId: String
 ): NotificationActionOutcome = executeNotificationActionWithGuard(
     repo = repo,
-    guardState = NotificationSecurityGuardState(mustDeferOrBlockImmediateExecution = pinFeatureEnabled && pinEnabled),
+    guardState = NotificationSecurityGuardState(mustDeferOrBlockImmediateExecution = false),
     action = action,
     targetKind = targetKind,
     targetId = targetId,
@@ -168,7 +141,7 @@ internal suspend fun executeNotificationAction(
 
 /**
  * Handles PendingIntent notification actions securely inside the app process (android:exported="false").
- * Enforces fail-closed PIN/Keystore checks, durable pending queuing, and idempotent execution.
+ * Enforces settings-readiness fail-closed checks, durable pending queuing, and idempotent execution.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -203,21 +176,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         val settingsResult = runCatching { app.settingsReader() }
-        val keystoreResult = if (APP_PIN_FEATURE_ENABLED) {
-            runCatching { app.pinConfiguredChecker(app) }
-        } else {
-            Result.success(false)
-        }
-        val guardState = resolveNotificationPinGuardState(
+        val guardState = resolveNotificationGuardState(
             storedSettings = settingsResult.getOrNull(),
             settingsReadError = if (settingsResult.isFailure) {
                 settingsResult.exceptionOrNull()?.message ?: "Gagal membaca pengaturan database."
-            } else {
-                null
-            },
-            hasKeystorePin = keystoreResult.getOrDefault(false),
-            keystoreReadError = if (keystoreResult.isFailure) {
-                keystoreResult.exceptionOrNull()?.message ?: "Gagal memeriksa Keystore."
             } else {
                 null
             }
@@ -250,8 +212,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 this.action = if (action == ACTION_RECORD_PAYMENT) {
                     "com.finora.finance.NOTIF_ACTION_${targetKind}_${targetId}_TX"
                 } else {
-                    val suffix = if (APP_PIN_FEATURE_ENABLED) "PIN" else "PENDING"
-                    "com.finora.finance.NOTIF_ACTION_${action}_${targetKind}_${targetId}_$suffix"
+                    "com.finora.finance.NOTIF_ACTION_${action}_${targetKind}_${targetId}_PENDING"
                 }
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, navTarget)
@@ -313,7 +274,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 }
             }
 
-            NotificationActionOutcome.DEFERRED_PIN_LOCKED,
+            NotificationActionOutcome.DEFERRED_SETTINGS_UNAVAILABLE,
             NotificationActionOutcome.LAUNCH_TRANSACTIONS -> Unit
         }
     }

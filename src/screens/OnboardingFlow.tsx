@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Check, Lock, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
+import { Check, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
 import type { AccountType, DateFormatOption } from '../domain/types';
 import { formatIDR, parseRupiahInput } from '../domain/formatters';
-import { hashPinPBKDF2 } from '../security/crypto';
 
 export function OnboardingFlow({
   onComplete,
@@ -10,7 +9,6 @@ export function OnboardingFlow({
   onComplete: (opts: {
     dateFormat: DateFormatOption;
     firstAccount: { name: string; type: AccountType; openingBalance: number } | null;
-    pinConfig: { pinHash: string; pinSalt: string } | null;
     loadDemoData: boolean;
   }) => Promise<void>;
 }) {
@@ -19,8 +17,6 @@ export function OnboardingFlow({
   const [accountName, setAccountName] = useState('Dompet Utama');
   const [accountType, setAccountType] = useState<AccountType>('BANK');
   const [openingRaw, setOpeningRaw] = useState('0');
-  const [enablePin, setEnablePin] = useState(false);
-  const [pin, setPin] = useState('');
   const [loadDemoData, setLoadDemoData] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,14 +28,8 @@ export function OnboardingFlow({
       setError('Saldo awal harus berupa bilangan Rupiah non-negatif.');
       return;
     }
-    if (enablePin && !/^\d{6}$/.test(pin)) {
-      setError('PIN harus terdiri dari 6 digit angka.');
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const pinConfig = enablePin ? await hashPinPBKDF2(pin) : null;
       await onComplete({
         dateFormat,
         firstAccount: accountName.trim()
@@ -49,7 +39,6 @@ export function OnboardingFlow({
               openingBalance: parsedBal ?? 0,
             }
           : null,
-        pinConfig: pinConfig ? { pinHash: pinConfig.hashBase64, pinSalt: pinConfig.saltBase64 } : null,
         loadDemoData,
       });
     } catch (err) {
@@ -196,35 +185,6 @@ export function OnboardingFlow({
 
         {step === 4 && (
           <div className="space-y-4">
-            <div className="rounded-2xl bg-[var(--bg-surface-elevated)] p-4 space-y-3">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <div className="flex items-center gap-2.5">
-                  <Lock className="w-4 h-4 text-[var(--accent-primary)]" />
-                  <div>
-                    <p className="text-sm font-semibold text-[var(--text-primary)]">Aktifkan PIN Keamanan (Opsional)</p>
-                    <p className="text-xs text-[var(--text-muted)]">Dilindungi PBKDF2-SHA256 & jeda otomatis jika salah 5x</p>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={enablePin}
-                  onChange={(e) => setEnablePin(e.target.checked)}
-                  className="w-5 h-5 accent-[#7C5CFF]"
-                />
-              </label>
-              {enablePin && (
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="Masukkan 6 digit PIN"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-sm tabular-nums tracking-widest text-[var(--text-primary)]"
-                />
-              )}
-            </div>
-
             <div className="rounded-2xl bg-[var(--bg-surface-elevated)] p-4">
               <label className="flex items-center justify-between gap-3 cursor-pointer">
                 <div className="flex items-center gap-2.5">

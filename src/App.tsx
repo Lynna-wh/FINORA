@@ -4,7 +4,6 @@ import {
   Calendar,
   Home,
   Landmark,
-  Lock,
   PieChart,
   PiggyBank,
   Receipt,
@@ -25,7 +24,6 @@ import {
 } from './components/DesignSystem';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { OnboardingFlow } from './screens/OnboardingFlow';
-import { PinLockScreen } from './screens/PinLockScreen';
 import { QuickActionModal } from './screens/QuickActionModal';
 import { HomeScreen } from './screens/HomeScreen';
 import { TransactionsScreen } from './screens/TransactionsScreen';
@@ -52,7 +50,6 @@ export default function App() {
   const [showQuickModal, setShowQuickModal] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
-  const [isLocked, setIsLocked] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -62,9 +59,6 @@ export default function App() {
     repo.init().then((initial) => {
       if (!mounted) return;
       setSnapshot(initial);
-      if (initial.settings.pinEnabled && initial.settings.pinHash) {
-        setIsLocked(true);
-      }
     });
     return () => {
       mounted = false;
@@ -94,40 +88,6 @@ export default function App() {
       return () => mq.removeEventListener('change', handler);
     }
   }, [snapshot?.settings.themeMode]);
-
-  // Idle auto-lock timer
-  useEffect(() => {
-    if (!snapshot?.settings.pinEnabled || !snapshot.settings.pinHash) return;
-    const timeoutSec = snapshot.settings.autoLockTimeoutSec;
-    if (timeoutSec < 0) return;
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const resetTimer = () => {
-      if (timer) clearTimeout(timer);
-      if (timeoutSec === 0) return;
-      timer = setTimeout(() => setIsLocked(true), timeoutSec * 1000);
-    };
-
-    const handleVisibility = () => {
-      if (document.hidden && timeoutSec === 0) {
-        setIsLocked(true);
-      }
-    };
-
-    resetTimer();
-    const events = ['pointerdown', 'keydown', 'scroll'];
-    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      if (timer) clearTimeout(timer);
-      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [
-    snapshot?.settings.pinEnabled,
-    snapshot?.settings.pinHash,
-    snapshot?.settings.autoLockTimeoutSec,
-  ]);
 
   const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> =
     useMemo(
@@ -173,32 +133,7 @@ export default function App() {
           await repo.updateSettings({
             hasCompletedOnboarding: true,
             dateFormat: opts.dateFormat,
-            pinEnabled: Boolean(opts.pinConfig),
-            pinHash: opts.pinConfig?.pinHash ?? null,
-            pinSalt: opts.pinConfig?.pinSalt ?? null,
           });
-        }}
-      />
-    );
-  }
-
-  if (isLocked && snapshot.settings.pinEnabled && snapshot.settings.pinHash) {
-    return (
-      <PinLockScreen
-        settings={snapshot.settings}
-        onUnlockSuccess={async () => {
-          await repo.updateSettings({ pinFailedAttempts: 0, pinLockedUntilMillis: null });
-          setIsLocked(false);
-        }}
-        onFailedAttempt={async (attempts, lockedUntilMillis) => {
-          await repo.updateSettings({
-            pinFailedAttempts: attempts,
-            pinLockedUntilMillis: lockedUntilMillis,
-          });
-        }}
-        onResetAppForForgottenPin={async () => {
-          await repo.resetAllLocalData();
-          setIsLocked(false);
         }}
       />
     );
@@ -245,16 +180,6 @@ export default function App() {
               setShowQuickModal(true);
             }}
           />
-          {snapshot.settings.pinEnabled && (
-            <button
-              type="button"
-              onClick={() => setIsLocked(true)}
-              className="w-full min-h-[40px] px-3 rounded-xl border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Kunci Aplikasi</span>
-            </button>
-          )}
         </div>
       </aside>
 

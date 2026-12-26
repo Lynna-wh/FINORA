@@ -26,7 +26,7 @@ FINORA menerapkan arsitektur berlapis (*Clean / MVVM Architecture*) agar seluruh
 ┌───────────────────────────────▼─────────────────────────────────────┐
 │                 DATA, SECURITY & EXPORT INFRASTRUCTURE              │
 │  Room / SQLite v3 + MIGRATION_2_3 (Android) · IndexedDB v3 (Web)    │
-│  PBKDF2 PIN · Keystore & BiometricPrompt · AES-256-GCM Backup       │
+│  AES-256-GCM Backup + PBKDF2 + SHA-256 · tanpa PIN aplikasi (Android)│
 │  PdfDocument / jsPDF · OpenXML XLSX Export & Offline XLSX Import    │
 │  WorkManager + BroadcastReceiver + FinoraWidgetUpdater              │
 └─────────────────────────────────────────────────────────────────────┘

@@ -40,7 +40,7 @@ object FinoraModuleRegistry {
         FinoraModule("M09", "Reports", "Laporan periode & ekspor PDF/CSV", FinoraRoutes.REPORTS, FinoraModule.Mechanism.COMPOSE_SCREEN),
         FinoraModule("M10", "Import/Export", "Impor CSV/XLSX dengan pratinjau & ekspor", FinoraRoutes.IMPORT_EXPORT, FinoraModule.Mechanism.COMPOSE_SCREEN),
         FinoraModule("M11", "Backup/Restore", "Cadangan terenkripsi & pemulihan tervalidasi", FinoraRoutes.BACKUP_RESTORE, FinoraModule.Mechanism.COMPOSE_SCREEN),
-        FinoraModule("M12", "Security/Privacy", "Privasi nominal, tangkapan layar & keamanan (PIN ditangguhkan)", FinoraRoutes.SETTINGS, FinoraModule.Mechanism.COMPOSE_SCREEN),
+        FinoraModule("M12", "Security/Privacy", "Privasi nominal, tangkapan layar & keamanan perangkat", FinoraRoutes.SETTINGS, FinoraModule.Mechanism.COMPOSE_SCREEN),
         FinoraModule("M13", "Notifications", "Pengingat, jadwal berulang & izin notifikasi", FinoraRoutes.NOTIFICATIONS, FinoraModule.Mechanism.COMPOSE_SCREEN),
         FinoraModule("M14", "Global Search", "Pencarian lintas seluruh modul", FinoraRoutes.SEARCH, FinoraModule.Mechanism.COMPOSE_SCREEN),
         FinoraModule("M15", "Settings", "Preferensi aplikasi & konfigurasi", FinoraRoutes.SETTINGS, FinoraModule.Mechanism.COMPOSE_SCREEN),

@@ -288,13 +288,14 @@ export interface AppSettings {
   firstDayOfWeek: 1 | 0; // 1 = Senin, 0 = Minggu
   defaultAccountId: string | null;
   hideAmounts: boolean;
+  /** Legacy persisted fields retained for old IndexedDB snapshots; ignored — no in-app PIN exists. */
   pinEnabled: boolean;
   pinHash: string | null;
   pinSalt: string | null;
   pinFailedAttempts: number;
   pinLockedUntilMillis: number | null;
   biometricEnabled: boolean;
-  autoLockTimeoutSec: number; // 0 = immediate, 30, 60, 300, -1 = never
+  autoLockTimeoutSec: number;
   screenshotPrivacyEnabled: boolean;
   notificationsEnabled: boolean;
   budgetWarningThresholds: number[];

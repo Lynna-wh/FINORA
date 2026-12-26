@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Menu
@@ -27,10 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -56,7 +52,6 @@ import com.finora.finance.worker.FinoraWorkScheduler
 import com.finora.finance.notification.*
 import com.finora.finance.security.*
 import com.finora.finance.ui.components.FinoraScreen
-import com.finora.finance.ui.security.PinLockScreen
 import com.finora.finance.ui.navigation.FinoraRoutes
 import com.finora.finance.ui.modules.*
 import com.finora.finance.ui.viewmodel.*
@@ -110,19 +105,6 @@ class FinoraApp : Application() {
     }
 
     @Volatile
-    var biometricAuthenticator: BiometricAuthenticator = BiometricAuthHelper
-
-    @Volatile
-    internal var pinManagerProvider: (Context) -> PinManagerContract = { ctx ->
-        PinSecurityManager(ctx)
-    }
-
-    @Volatile
-    internal var pinConfiguredChecker: (Context) -> Boolean = { ctx ->
-        pinManagerProvider(ctx).hasPinConfigured()
-    }
-
-    @Volatile
     internal var settingsReader: suspend () -> AppSettingsEntity? = {
         database.dao().getSettings()
     }
@@ -140,17 +122,13 @@ class FinoraApp : Application() {
 
 enum class StartupSecurityPhase {
     LOADING,
-    FRESH_INSTALL_WITHOUT_PIN,
     SETTINGS_AVAILABLE,
-    PIN_CONFIGURED,
-    SECURITY_CONFIGURATION_MISMATCH,
     SETTINGS_DATABASE_ERROR
 }
 
 data class SettingsLoadState(
     val isLoaded: Boolean = false,
     val phase: StartupSecurityPhase = StartupSecurityPhase.LOADING,
-    val hasPinConfigured: Boolean = false,
     val settings: AppSettingsEntity = DefaultSeedData.defaultSettings(),
     val errorMessage: String? = null
 )
@@ -184,1067 +162,6 @@ internal fun resolveRetriedPendingNotificationAction(
 ): PendingNotificationAction =
     clearedStored?.toPendingNotificationAction() ?: active.copy(lastError = null)
 
-internal suspend fun executeEnablePin(
-    newPin: String,
-    setPin: (String) -> Unit,
-    persistPinEnabled: suspend () -> AppSettingsEntity
-): Result<AppSettingsEntity> = runCatching {
-    setPin(newPin)
-    persistPinEnabled()
-}
-
-internal enum class PinTransitionAction {
-    SET_LOCKED,
-    KEEP_UNLOCKED,
-    UNLOCK,
-    NO_OP
-}
-
-/**
- * Product scope change: in-app PIN locking (and PIN-dependent biometric unlock) is deferred to
- * Future Features for the current release. Keep [PinSecurityController] and [PinLockScreen]
- * isolated and reversible without destructively modifying Room schema or persisted settings rows.
- */
-internal const val APP_PIN_FEATURE_ENABLED: Boolean = false
-
-/**
- * Authoritative security-state controller shared across startup/Room Flow observation and all
- * PIN/biometric/recovery writers.
- *
- * When [pinFeatureEnabled] is false, legacy Room flags (`pinEnabled`, `biometricEnabled`) and
- * pre-existing Keystore PIN material are ignored non-destructively so the app never locks out.
- */
-internal class PinSecurityController(
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val ensureInitialSeed: suspend () -> Unit,
-    private val observeSettings: () -> Flow<AppSettingsEntity?>,
-    private val readAuthoritativeSettings: suspend () -> AppSettingsEntity?,
-    private val updateSettings: suspend ((AppSettingsEntity) -> AppSettingsEntity) -> AppSettingsEntity,
-    private val isKeystorePinConfigured: suspend () -> Boolean,
-    private val verifyKeystorePin: suspend (String) -> Boolean,
-    private val setKeystorePin: suspend (String) -> Unit,
-    private val clearKeystorePin: suspend () -> Unit,
-    private val prepareKeystorePin: suspend (String) -> Any = { it },
-    private val writePreparedKeystorePin: suspend (String, Any) -> Unit = { pin, _ -> setKeystorePin(pin) },
-    private val verifyStoredKeystorePinMatches: suspend (String, Any) -> Boolean = { pin, _ -> verifyKeystorePin(pin) },
-    private val recordAuditLog: suspend (String, String, String) -> Unit = { _, _, _ -> },
-    private val onLockedApplied: () -> Unit = {},
-    private val pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED,
-    private val maxTransientFlowRetries: Int = DEFAULT_MAX_TRANSIENT_FLOW_RETRIES,
-    private val transientRetryDelayMs: Long = DEFAULT_TRANSIENT_FLOW_RETRY_DELAY_MS,
-    private val healthySubscriptionStabilityMs: Long = DEFAULT_HEALTHY_SUBSCRIPTION_STABILITY_MS
-) {
-    private val _settingsState = MutableStateFlow(SettingsLoadState())
-    val settingsState: StateFlow<SettingsLoadState> = _settingsState.asStateFlow()
-
-    private val _isLocked = MutableStateFlow(pinFeatureEnabled)
-    val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
-
-    // Strict lock acquisition order when nested: stateMutex -> keystoreWriteMutex.
-    private val stateMutex = Mutex()
-    private val keystoreWriteMutex = Mutex()
-    private val opLock = Any()
-
-    private var lastEffectivePinEnabled: Boolean? = null
-    private var securityEpoch: Long = 0L
-    private var nextOpId: Long = 0L
-    private var maxClaimedKeystoreOpId: Long = 0L
-    private var activeKeystoreWriterOpId: Long = 0L
-    private var completedEnableOpId: Long = 0L
-    private var lastCommittedEnableEpoch: Long = 0L
-    private var lastSecurityCommitEpoch: Long = 0L
-    private var lastDisableEpoch: Long = 0L
-    private var lastExternalLockEpoch: Long = 0L
-
-    private var collectionJob: Job? = null
-
-    private val _reconciliationCount = MutableStateFlow(0L)
-    internal val reconciliationCount: StateFlow<Long> = _reconciliationCount.asStateFlow()
-
-    @Volatile
-    internal var rejectedStaleCollectorCountForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var cancelledCollectorCountForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var staleFlowFailureIgnoredCountForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var totalFlowSubscriptionsForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var currentFlowRetryAttemptForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var retryBudgetResetCountForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var exhaustedRetryLoopCountForTest: Int = 0
-        private set
-
-    @Volatile
-    internal var onBeforeAcquireMutexInCollectorForTest: (suspend () -> Unit)? = null
-
-    @Volatile
-    internal var onBeforeKeystoreWriteInEnableForTest: (suspend (String) -> Unit)? = null
-
-    @Volatile
-    internal var onAfterKeystoreWriteInEnableForTest: (suspend (String) -> Unit)? = null
-
-    fun start() {
-        collectionJob?.cancel()
-        synchronized(opLock) {
-            currentFlowRetryAttemptForTest = 0
-        }
-        collectionJob = scope.launch(ioDispatcher) {
-            val seedRes = runCatching { ensureInitialSeed() }
-            if (seedRes.isFailure) {
-                val seedErr = seedRes.exceptionOrNull()
-                if (seedErr is CancellationException) throw seedErr
-                val keystoreCheck = if (pinFeatureEnabled) {
-                    runCatching { isKeystorePinConfigured() }
-                } else {
-                    Result.success(false)
-                }
-                val resolved = resolveStartupSecurityState(
-                    seedCompleted = false,
-                    seedError = seedErr?.message ?: "Gagal menginisialisasi database.",
-                    storedSettings = null,
-                    settingsReadError = null,
-                    hasKeystorePin = keystoreCheck.getOrDefault(false),
-                    keystoreReadError = keystoreCheck.exceptionOrNull()?.message,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-                stateMutex.withLock {
-                    currentCoroutineContext().ensureActive()
-                    synchronized(opLock) {
-                        securityEpoch += 1L
-                    }
-                    lastEffectivePinEnabled = pinFeatureEnabled
-                    _isLocked.value = pinFeatureEnabled
-                    _settingsState.value = resolved
-                    _reconciliationCount.value += 1L
-                }
-                if (pinFeatureEnabled) onLockedApplied()
-                return@launch
-            }
-
-            // A subscription resets the consecutive transient retry budget only after staying open
-            // and healthy (reconciled without DB/security error) for healthySubscriptionStabilityMs.
-            var flowRetryAttempt = 0
-            while (currentCoroutineContext().isActive) {
-                val subscriptionEpoch = synchronized(opLock) { securityEpoch }
-                val attemptStateMutex = Mutex()
-                var flowErrored = false
-                var subscriptionFailed = false
-                var stabilityJob: Job? = null
-
-                fun cancelStabilityTimerLocked() {
-                    stabilityJob?.cancel()
-                    stabilityJob = null
-                }
-
-                try {
-                    coroutineScope {
-                        val attemptScope = this
-                        totalFlowSubscriptionsForTest += 1
-                        observeSettings()
-                            .map<AppSettingsEntity?, Result<AppSettingsEntity?>> { stored ->
-                                Result.success(stored)
-                            }
-                            .catch { e ->
-                                if (e is CancellationException) throw e
-                                attemptStateMutex.withLock {
-                                    flowErrored = true
-                                    subscriptionFailed = true
-                                    cancelStabilityTimerLocked()
-                                }
-                                emit(Result.failure(e))
-                            }
-                            .collectLatest { storedResult ->
-                                try {
-                                    val reconciledHealthy = processObservedEmission(
-                                        storedResult = storedResult,
-                                        subscriptionEpoch = subscriptionEpoch
-                                    )
-                                    attemptStateMutex.withLock {
-                                        if (!reconciledHealthy || subscriptionFailed) {
-                                            cancelStabilityTimerLocked()
-                                        } else if (stabilityJob == null && currentCoroutineContext().isActive) {
-                                            val resetAfterMs = healthySubscriptionStabilityMs.coerceAtLeast(0L)
-                                            stabilityJob = attemptScope.launch {
-                                                if (resetAfterMs > 0L) {
-                                                    delay(resetAfterMs)
-                                                }
-                                                attemptStateMutex.withLock {
-                                                    if (!subscriptionFailed && !flowErrored) {
-                                                        synchronized(opLock) {
-                                                            flowRetryAttempt = 0
-                                                            currentFlowRetryAttemptForTest = 0
-                                                            retryBudgetResetCountForTest += 1
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                } catch (ce: CancellationException) {
-                                    cancelledCollectorCountForTest += 1
-                                    throw ce
-                                }
-                            }
-                        attemptStateMutex.withLock {
-                            cancelStabilityTimerLocked()
-                        }
-                    }
-                } finally {
-                    stabilityJob?.cancel()
-                }
-
-                val didError = attemptStateMutex.withLock { flowErrored }
-                if (!didError) {
-                    break
-                }
-                val exhausted = synchronized(opLock) {
-                    if (flowRetryAttempt >= maxTransientFlowRetries.coerceAtLeast(0)) {
-                        exhaustedRetryLoopCountForTest += 1
-                        true
-                    } else {
-                        flowRetryAttempt += 1
-                        currentFlowRetryAttemptForTest = flowRetryAttempt
-                        false
-                    }
-                }
-                if (exhausted) {
-                    break
-                }
-                delay(transientRetryDelayMs.coerceAtLeast(1L))
-            }
-        }
-    }
-
-    fun stop() {
-        collectionJob?.cancel()
-        collectionJob = null
-    }
-
-    private suspend fun processObservedEmission(
-        storedResult: Result<AppSettingsEntity?>,
-        subscriptionEpoch: Long
-    ): Boolean {
-        currentCoroutineContext().ensureActive()
-        val preEpoch = synchronized(opLock) { securityEpoch }
-        if (storedResult.isFailure) {
-            val flowErr = storedResult.exceptionOrNull()
-            if (flowErr is CancellationException) throw flowErr
-            onBeforeAcquireMutexInCollectorForTest?.invoke()
-            currentCoroutineContext().ensureActive()
-
-            var lockedTriggered = false
-            var reconciledHealthy = false
-            stateMutex.withLock {
-                currentCoroutineContext().ensureActive()
-                val currentEpoch = synchronized(opLock) { securityEpoch }
-                if (preEpoch != currentEpoch) {
-                    rejectedStaleCollectorCountForTest += 1
-                    staleFlowFailureIgnoredCountForTest += 1
-                    _reconciliationCount.value += 1L
-                    return@withLock
-                }
-
-                val committedAfterSubscription = synchronized(opLock) {
-                    lastSecurityCommitEpoch > subscriptionEpoch
-                }
-                val action = reconcileFromAuthoritativeLocked(
-                    markExternalActivationAsLock = true,
-                    advanceEpochOnChange = true,
-                    flowObservationError = if (committedAfterSubscription) {
-                        null
-                    } else {
-                        flowErr?.message ?: "Gagal membaca status keamanan."
-                    }
-                )
-                val currentPhase = _settingsState.value.phase
-                if (committedAfterSubscription && currentPhase != StartupSecurityPhase.SETTINGS_DATABASE_ERROR) {
-                    staleFlowFailureIgnoredCountForTest += 1
-                }
-                reconciledHealthy = currentPhase != StartupSecurityPhase.SETTINGS_DATABASE_ERROR &&
-                    currentPhase != StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-                lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                _reconciliationCount.value += 1L
-            }
-            if (lockedTriggered) {
-                onLockedApplied()
-            }
-            return reconciledHealthy
-        }
-
-        // Unlocked cancellable pre-read: allows collectLatest to supersede slow reads cleanly.
-        runCatching { readAuthoritativeSettings() }.onFailure { if (it is CancellationException) throw it }
-        if (pinFeatureEnabled) {
-            runCatching { isKeystorePinConfigured() }.onFailure { if (it is CancellationException) throw it }
-        }
-        onBeforeAcquireMutexInCollectorForTest?.invoke()
-        currentCoroutineContext().ensureActive()
-
-        var lockedTriggered = false
-        var reconciledHealthy = false
-        stateMutex.withLock {
-            currentCoroutineContext().ensureActive()
-            val currentEpoch = synchronized(opLock) { securityEpoch }
-            if (preEpoch != currentEpoch) {
-                // Superseded by an authoritative security-state mutation while collector was in flight.
-                rejectedStaleCollectorCountForTest += 1
-                _reconciliationCount.value += 1L
-                return@withLock
-            }
-            val action = reconcileFromAuthoritativeLocked(
-                markExternalActivationAsLock = true,
-                advanceEpochOnChange = true
-            )
-            val currentPhase = _settingsState.value.phase
-            reconciledHealthy = currentPhase != StartupSecurityPhase.SETTINGS_DATABASE_ERROR &&
-                currentPhase != StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-            lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-            _reconciliationCount.value += 1L
-        }
-        if (lockedTriggered) {
-            onLockedApplied()
-        }
-        return reconciledHealthy
-    }
-
-    private suspend fun reconcileFromAuthoritativeLocked(
-        markExternalActivationAsLock: Boolean,
-        advanceEpochOnChange: Boolean,
-        flowObservationError: String? = null
-    ): PinTransitionAction {
-        val dbResult = runCatching { readAuthoritativeSettings() }
-        val dbErr = dbResult.exceptionOrNull()
-        if (dbErr is CancellationException) throw dbErr
-        val keystoreResult = if (pinFeatureEnabled) {
-            runCatching { isKeystorePinConfigured() }
-        } else {
-            Result.success(false)
-        }
-        val ksErr = keystoreResult.exceptionOrNull()
-        if (ksErr is CancellationException) throw ksErr
-
-        val resolved = resolveStartupSecurityState(
-            seedCompleted = true,
-            seedError = null,
-            storedSettings = dbResult.getOrNull(),
-            settingsReadError = dbErr?.message ?: flowObservationError,
-            hasKeystorePin = keystoreResult.getOrDefault(false),
-            keystoreReadError = ksErr?.message,
-            pinFeatureEnabled = pinFeatureEnabled
-        )
-        if (!pinFeatureEnabled) {
-            if (advanceEpochOnChange && lastEffectivePinEnabled != false) {
-                synchronized(opLock) { securityEpoch += 1L }
-            }
-            lastEffectivePinEnabled = false
-            _isLocked.value = false
-            _settingsState.value = resolved
-            return PinTransitionAction.UNLOCK
-        }
-
-        val effectivePinEnabled = resolved.settings.pinEnabled ||
-            resolved.hasPinConfigured ||
-            resolved.phase == StartupSecurityPhase.SETTINGS_DATABASE_ERROR
-        val failClosedPhase =
-            resolved.phase == StartupSecurityPhase.SETTINGS_DATABASE_ERROR ||
-                resolved.phase == StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-        val prev = lastEffectivePinEnabled
-        val action = when {
-            prev == null -> {
-                if (effectivePinEnabled) PinTransitionAction.SET_LOCKED else PinTransitionAction.UNLOCK
-            }
-            !effectivePinEnabled -> PinTransitionAction.UNLOCK
-            failClosedPhase && !_isLocked.value -> PinTransitionAction.SET_LOCKED
-            !prev && effectivePinEnabled -> {
-                if (markExternalActivationAsLock) PinTransitionAction.SET_LOCKED else PinTransitionAction.KEEP_UNLOCKED
-            }
-            else -> PinTransitionAction.NO_OP
-        }
-        lastEffectivePinEnabled = effectivePinEnabled
-        when (action) {
-            PinTransitionAction.SET_LOCKED -> {
-                if (advanceEpochOnChange) {
-                    synchronized(opLock) {
-                        securityEpoch += 1L
-                        if (markExternalActivationAsLock && (prev == false || failClosedPhase)) {
-                            lastExternalLockEpoch = securityEpoch
-                            activeKeystoreWriterOpId = 0L
-                        }
-                    }
-                }
-                _isLocked.value = true
-            }
-            PinTransitionAction.UNLOCK -> {
-                if (advanceEpochOnChange && prev != false) {
-                    synchronized(opLock) { securityEpoch += 1L }
-                }
-                _isLocked.value = false
-            }
-            PinTransitionAction.KEEP_UNLOCKED -> {
-                _isLocked.value = false
-            }
-            PinTransitionAction.NO_OP -> Unit
-        }
-        _settingsState.value = resolved
-        return action
-    }
-
-    private suspend fun cleanupOwnUncommittedWriteOnCancel(opId: Long) {
-        withContext(NonCancellable) {
-            stateMutex.withLock {
-                keystoreWriteMutex.withLock {
-                    val stillOwnsUncommitted = synchronized(opLock) {
-                        activeKeystoreWriterOpId == opId && completedEnableOpId < opId
-                    }
-                    if (stillOwnsUncommitted) {
-                        runCatching { clearKeystorePin() }
-                        synchronized(opLock) {
-                            if (activeKeystoreWriterOpId == opId) {
-                                activeKeystoreWriterOpId = 0L
-                            }
-                            securityEpoch += 1L
-                        }
-                        reconcileFromAuthoritativeLocked(
-                            markExternalActivationAsLock = true,
-                            advanceEpochOnChange = false
-                        )
-                        _reconciliationCount.value += 1L
-                    }
-                }
-            }
-        }
-    }
-
-    suspend fun enablePin(newPin: String): Result<Unit> = withContext(ioDispatcher) {
-        if (!pinFeatureEnabled) {
-            return@withContext Result.failure(UnsupportedOperationException("Fitur kunci PIN ditangguhkan untuk rilis ini."))
-        }
-        if (newPin.length !in 4..8 || !newPin.all { it.isDigit() }) {
-            return@withContext Result.failure(IllegalArgumentException("PIN harus 4-8 digit."))
-        }
-
-        val (opId, startEpoch) = synchronized(opLock) {
-            val id = ++nextOpId
-            id to securityEpoch
-        }
-
-        // Phase 1 (unlocked): expensive PIN preparation / PBKDF2 work outside all mutexes.
-        val preparedPayload: Any = try {
-            prepareKeystorePin(newPin)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (err: Throwable) {
-            var lockedTriggered = false
-            stateMutex.withLock {
-                val superseded = synchronized(opLock) {
-                    completedEnableOpId > opId || activeKeystoreWriterOpId > opId
-                }
-                if (!superseded) {
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = true
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                }
-                _reconciliationCount.value += 1L
-            }
-            if (lockedTriggered) onLockedApplied()
-            return@withContext Result.failure(err)
-        }
-
-        currentCoroutineContext().ensureActive()
-        onBeforeKeystoreWriteInEnableForTest?.invoke(newPin)
-        currentCoroutineContext().ensureActive()
-
-        // Phase 2: Serialized Keystore mutation under keystoreWriteMutex with generation ownership check.
-        var wroteKeystore = false
-        val writeFailure: Throwable? = try {
-            keystoreWriteMutex.withLock {
-                currentCoroutineContext().ensureActive()
-                val rejectReason = synchronized(opLock) {
-                    when {
-                        lastDisableEpoch > startEpoch -> "Aktivasi PIN dibatalkan karena PIN dinonaktifkan."
-                        lastExternalLockEpoch > startEpoch -> "PIN diaktifkan secara eksternal; buka kunci aplikasi terlebih dahulu."
-                        completedEnableOpId > opId -> "Aktivasi PIN digantikan oleh operasi yang sudah selesai."
-                        maxClaimedKeystoreOpId > opId -> "Aktivasi PIN digantikan oleh penulisan PIN lebih baru."
-                        else -> {
-                            maxClaimedKeystoreOpId = opId
-                            activeKeystoreWriterOpId = opId
-                            null
-                        }
-                    }
-                }
-                if (rejectReason != null) {
-                    IllegalStateException(rejectReason)
-                } else {
-                    writePreparedKeystorePin(newPin, preparedPayload)
-                    wroteKeystore = true
-                    null
-                }
-            }
-        } catch (ce: CancellationException) {
-            if (wroteKeystore) {
-                cleanupOwnUncommittedWriteOnCancel(opId)
-            } else {
-                synchronized(opLock) {
-                    if (activeKeystoreWriterOpId == opId) activeKeystoreWriterOpId = 0L
-                }
-            }
-            throw ce
-        } catch (err: Throwable) {
-            synchronized(opLock) {
-                if (activeKeystoreWriterOpId == opId) {
-                    activeKeystoreWriterOpId = 0L
-                }
-            }
-            err
-        }
-
-        if (writeFailure != null) {
-            var lockedTriggered = false
-            stateMutex.withLock {
-                val superseded = synchronized(opLock) {
-                    completedEnableOpId > opId || activeKeystoreWriterOpId > opId
-                }
-                if (!superseded) {
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = true
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                }
-                _reconciliationCount.value += 1L
-            }
-            if (lockedTriggered) onLockedApplied()
-            return@withContext Result.failure(writeFailure)
-        }
-
-        try {
-            currentCoroutineContext().ensureActive()
-            onAfterKeystoreWriteInEnableForTest?.invoke(newPin)
-            currentCoroutineContext().ensureActive()
-        } catch (ce: CancellationException) {
-            cleanupOwnUncommittedWriteOnCancel(opId)
-            throw ce
-        }
-
-        // Phase 3: Atomic ownership verification + DB commit under stateMutex -> keystoreWriteMutex.
-        var lockedTriggered = false
-        val result: Result<Unit> = stateMutex.withLock {
-            keystoreWriteMutex.withLock {
-                val abortMsg = synchronized(opLock) {
-                    when {
-                        lastDisableEpoch > startEpoch -> "Aktivasi PIN dibatalkan karena PIN dinonaktifkan."
-                        lastExternalLockEpoch > startEpoch -> "PIN diaktifkan secara eksternal; buka kunci aplikasi terlebih dahulu."
-                        activeKeystoreWriterOpId != opId || completedEnableOpId > opId ->
-                            "Aktivasi PIN digantikan oleh operasi keamanan lain."
-                        else -> null
-                    }
-                }
-                if (abortMsg != null) {
-                    val shouldCleanupOwnLateKeystore = synchronized(opLock) {
-                        wroteKeystore &&
-                            lastDisableEpoch > startEpoch &&
-                            activeKeystoreWriterOpId == opId &&
-                            lastCommittedEnableEpoch <= lastDisableEpoch
-                    }
-                    if (shouldCleanupOwnLateKeystore) {
-                        runCatching { clearKeystorePin() }
-                        synchronized(opLock) {
-                            if (activeKeystoreWriterOpId == opId) activeKeystoreWriterOpId = 0L
-                        }
-                    }
-                    val supersededByNewerEnable = synchronized(opLock) {
-                        completedEnableOpId > opId || activeKeystoreWriterOpId > opId
-                    }
-                    if (!supersededByNewerEnable) {
-                        val action = reconcileFromAuthoritativeLocked(
-                            markExternalActivationAsLock = true,
-                            advanceEpochOnChange = true
-                        )
-                        lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    }
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(IllegalStateException(abortMsg))
-                }
-
-                val persistRes = runCatching { updateSettings { it.copy(pinEnabled = true) } }
-                if (persistRes.isFailure) {
-                    val err = persistRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    synchronized(opLock) {
-                        securityEpoch += 1L
-                        if (activeKeystoreWriterOpId == opId) {
-                            activeKeystoreWriterOpId = 0L
-                        }
-                    }
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(err)
-                }
-
-                val updatedSettings = persistRes.getOrThrow()
-                val keystoreCheck = runCatching { isKeystorePinConfigured() }
-                val hasPin = keystoreCheck.getOrElse { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(opLock) { securityEpoch += 1L }
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(err)
-                }
-                val matchCheck = if (hasPin) {
-                    runCatching { verifyStoredKeystorePinMatches(newPin, preparedPayload) }
-                } else {
-                    Result.success(false)
-                }
-                val pinMatches = matchCheck.getOrElse { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(opLock) { securityEpoch += 1L }
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(err)
-                }
-                val stillOwner = synchronized(opLock) { activeKeystoreWriterOpId == opId }
-                if (!hasPin || !pinMatches || !stillOwner) {
-                    synchronized(opLock) { securityEpoch += 1L }
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(
-                        IllegalStateException("PIN Keystore tidak cocok dengan operasi aktivasi yang dikomit.")
-                    )
-                }
-
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    completedEnableOpId = maxOf(completedEnableOpId, opId)
-                    lastCommittedEnableEpoch = securityEpoch
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = true
-                _isLocked.value = false
-                _settingsState.value = resolveStartupSecurityState(
-                    seedCompleted = true,
-                    seedError = null,
-                    storedSettings = updatedSettings,
-                    settingsReadError = null,
-                    hasKeystorePin = true,
-                    keystoreReadError = null,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-                _reconciliationCount.value += 1L
-                Result.success(Unit)
-            }
-        }
-        if (lockedTriggered) onLockedApplied()
-        result
-    }
-
-    suspend fun disablePin(currentPin: String): Boolean = withContext(ioDispatcher) {
-        if (!pinFeatureEnabled) return@withContext false
-        val verified = runCatching {
-            isKeystorePinConfigured() && verifyKeystorePin(currentPin)
-        }.getOrElse { err ->
-            if (err is CancellationException) throw err
-            false
-        }
-        if (!verified) return@withContext false
-
-        var lockedTriggered = false
-        val disabled = stateMutex.withLock {
-            keystoreWriteMutex.withLock {
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    lastDisableEpoch = securityEpoch
-                    activeKeystoreWriterOpId = 0L
-                }
-                val clearRes = runCatching { clearKeystorePin() }
-                val clearErr = clearRes.exceptionOrNull()
-                if (clearErr is CancellationException) throw clearErr
-                if (clearErr != null) {
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock false
-                }
-
-                val persistRes = runCatching {
-                    updateSettings { it.copy(pinEnabled = false, biometricEnabled = false) }
-                }
-                if (persistRes.isFailure) {
-                    val err = persistRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock false
-                }
-
-                val hasRemainingPin = runCatching { isKeystorePinConfigured() }.getOrDefault(true)
-                val updated = persistRes.getOrThrow()
-                if (hasRemainingPin) {
-                    val action = reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    lockedTriggered = (action == PinTransitionAction.SET_LOCKED)
-                    _reconciliationCount.value += 1L
-                    return@withLock false
-                }
-
-                synchronized(opLock) {
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = false
-                _isLocked.value = false
-                _settingsState.value = resolveStartupSecurityState(
-                    seedCompleted = true,
-                    seedError = null,
-                    storedSettings = updated,
-                    settingsReadError = null,
-                    hasKeystorePin = false,
-                    keystoreReadError = null,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-                _reconciliationCount.value += 1L
-                true
-            }
-        }
-        if (lockedTriggered) onLockedApplied()
-        disabled
-    }
-
-    suspend fun verifyAndUnlock(
-        candidate: String,
-        onWrongPin: () -> Unit
-    ): Result<Boolean> = withContext(ioDispatcher) {
-        if (!pinFeatureEnabled) {
-            _isLocked.value = false
-            return@withContext Result.success(true)
-        }
-        val verified = runCatching { verifyKeystorePin(candidate) }.getOrElse { err ->
-            if (err is CancellationException) throw err
-            false
-        }
-        if (!verified) {
-            onWrongPin()
-            return@withContext Result.success(false)
-        }
-
-        val res: Result<Boolean> = stateMutex.withLock {
-            val dbRes = runCatching { readAuthoritativeSettings() }
-            val ksRes = runCatching { isKeystorePinConfigured() }
-            if (dbRes.isFailure || ksRes.isFailure) {
-                val err = dbRes.exceptionOrNull() ?: ksRes.exceptionOrNull()!!
-                if (err is CancellationException) throw err
-                val action = reconcileFromAuthoritativeLocked(
-                    markExternalActivationAsLock = true,
-                    advanceEpochOnChange = true
-                )
-                if (action == PinTransitionAction.SET_LOCKED) onLockedApplied()
-                _reconciliationCount.value += 1L
-                return@withLock Result.failure(err)
-            }
-            val stored = dbRes.getOrNull()
-            val hasPin = ksRes.getOrDefault(false)
-            if (stored != null && !stored.pinEnabled && hasPin) {
-                val syncRes = runCatching { updateSettings { it.copy(pinEnabled = true) } }
-                if (syncRes.isFailure) {
-                    val err = syncRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    return@withLock Result.failure(err)
-                }
-                val updated = syncRes.getOrThrow()
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = true
-                _isLocked.value = false
-                _settingsState.value = resolveStartupSecurityState(
-                    seedCompleted = true,
-                    seedError = null,
-                    storedSettings = updated,
-                    settingsReadError = null,
-                    hasKeystorePin = true,
-                    keystoreReadError = null,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-            } else {
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = (stored?.pinEnabled == true) || hasPin
-                _isLocked.value = false
-                if (stored != null) {
-                    _settingsState.value = resolveStartupSecurityState(
-                        seedCompleted = true,
-                        seedError = null,
-                        storedSettings = stored,
-                        settingsReadError = null,
-                        hasKeystorePin = hasPin,
-                        keystoreReadError = null,
-                        pinFeatureEnabled = pinFeatureEnabled
-                    )
-                }
-            }
-            _reconciliationCount.value += 1L
-            Result.success(true)
-        }
-        res
-    }
-
-    suspend fun recoverMissingKeystorePin(newPin: String): Result<Unit> = withContext(ioDispatcher) {
-        if (!pinFeatureEnabled) {
-            return@withContext Result.failure(UnsupportedOperationException("Fitur pemulihan PIN ditangguhkan untuk rilis ini."))
-        }
-        if (newPin.length !in 4..8 || !newPin.all { it.isDigit() }) {
-            return@withContext Result.failure(IllegalArgumentException("PIN harus 4-8 digit."))
-        }
-        val opId = synchronized(opLock) { ++nextOpId }
-        val prepared = runCatching { prepareKeystorePin(newPin) }.getOrElse { err ->
-            if (err is CancellationException) throw err
-            return@withContext Result.failure(err)
-        }
-
-        stateMutex.withLock {
-            keystoreWriteMutex.withLock {
-                val writeRes = runCatching {
-                    synchronized(opLock) {
-                        maxClaimedKeystoreOpId = maxOf(maxClaimedKeystoreOpId, opId)
-                        activeKeystoreWriterOpId = opId
-                    }
-                    writePreparedKeystorePin(newPin, prepared)
-                }
-                if (writeRes.isFailure) {
-                    val err = writeRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    synchronized(opLock) {
-                        if (activeKeystoreWriterOpId == opId) activeKeystoreWriterOpId = 0L
-                        securityEpoch += 1L
-                    }
-                    reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(err)
-                }
-
-                val hasPin = runCatching { isKeystorePinConfigured() }.getOrDefault(false)
-                val matches = if (hasPin) runCatching { verifyStoredKeystorePinMatches(newPin, prepared) }.getOrDefault(false) else false
-                if (!hasPin || !matches) {
-                    synchronized(opLock) {
-                        if (activeKeystoreWriterOpId == opId) activeKeystoreWriterOpId = 0L
-                        securityEpoch += 1L
-                    }
-                    reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(IllegalStateException("Pemulihan PIN Keystore gagal diverifikasi."))
-                }
-
-                val dbRes = runCatching {
-                    val updated = updateSettings { it.copy(pinEnabled = true) }
-                    recordAuditLog(
-                        "SECURITY_KEYSTORE_RECOVERY",
-                        "singleton",
-                        "Pemulihan PIN Keystore dengan PIN baru"
-                    )
-                    updated
-                }
-                if (dbRes.isFailure) {
-                    val err = dbRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    synchronized(opLock) { securityEpoch += 1L }
-                    reconcileFromAuthoritativeLocked(
-                        markExternalActivationAsLock = true,
-                        advanceEpochOnChange = false
-                    )
-                    _reconciliationCount.value += 1L
-                    return@withLock Result.failure(err)
-                }
-                val updated = dbRes.getOrThrow()
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    completedEnableOpId = maxOf(completedEnableOpId, opId)
-                    lastCommittedEnableEpoch = securityEpoch
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = true
-                _isLocked.value = false
-                _settingsState.value = resolveStartupSecurityState(
-                    seedCompleted = true,
-                    seedError = null,
-                    storedSettings = updated,
-                    settingsReadError = null,
-                    hasKeystorePin = true,
-                    keystoreReadError = null,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-                _reconciliationCount.value += 1L
-                Result.success(Unit)
-            }
-        }
-    }
-
-    suspend fun onBiometricAuthenticated(): Result<Unit> = withContext(ioDispatcher) {
-        if (!pinFeatureEnabled) {
-            return@withContext Result.failure(UnsupportedOperationException("Autentikasi biometrik kunci aplikasi ditangguhkan untuk rilis ini."))
-        }
-        stateMutex.withLock {
-            val ksRes = runCatching { isKeystorePinConfigured() }
-            if (ksRes.isFailure) {
-                val err = ksRes.exceptionOrNull()!!
-                if (err is CancellationException) throw err
-                return@withLock Result.failure(IllegalStateException(err.message ?: "Gagal memeriksa Keystore PIN."))
-            }
-            val keystoreHasPin = ksRes.getOrDefault(false)
-            val dbRes = runCatching { readAuthoritativeSettings() }
-            if (dbRes.isFailure) {
-                val err = dbRes.exceptionOrNull()!!
-                if (err is CancellationException) throw err
-                return@withLock Result.failure(IllegalStateException(err.message ?: "Gagal membaca pengaturan database."))
-            }
-            val stored = dbRes.getOrNull() ?: return@withLock Result.failure(
-                IllegalStateException("Pengaturan database tidak tersedia.")
-            )
-            if (!stored.biometricEnabled) {
-                return@withLock Result.failure(IllegalStateException("Biometrik tidak aktif."))
-            }
-            if (!keystoreHasPin) {
-                return@withLock Result.failure(
-                    IllegalStateException("PIN Keystore tidak ditemukan. Pulihkan kunci terlebih dahulu.")
-                )
-            }
-            if (!stored.pinEnabled) {
-                val syncRes = runCatching { updateSettings { it.copy(pinEnabled = true) } }
-                if (syncRes.isFailure) {
-                    val err = syncRes.exceptionOrNull()!!
-                    if (err is CancellationException) throw err
-                    return@withLock Result.failure(
-                        IllegalStateException(err.message ?: "Gagal menyinkronkan pengaturan PIN ke database.")
-                    )
-                }
-                val updatedSettings = syncRes.getOrThrow()
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = true
-                _settingsState.value = resolveStartupSecurityState(
-                    seedCompleted = true,
-                    seedError = null,
-                    storedSettings = updatedSettings,
-                    settingsReadError = null,
-                    hasKeystorePin = true,
-                    keystoreReadError = null,
-                    pinFeatureEnabled = pinFeatureEnabled
-                )
-            } else {
-                synchronized(opLock) {
-                    securityEpoch += 1L
-                    lastSecurityCommitEpoch = securityEpoch
-                }
-                lastEffectivePinEnabled = true
-            }
-            _isLocked.value = false
-            _reconciliationCount.value += 1L
-            Result.success(Unit)
-        }
-    }
-
-    fun lockNow(): Boolean {
-        if (!pinFeatureEnabled) return false
-        val current = _settingsState.value
-        return if (current.settings.pinEnabled || current.hasPinConfigured) {
-            _isLocked.value = true
-            true
-        } else {
-            false
-        }
-    }
-
-    fun relockOnForegroundIfTimedOut(
-        lastBackgroundedAtMillis: Long?,
-        nowMillis: Long = System.currentTimeMillis()
-    ): Boolean {
-        if (!pinFeatureEnabled) return false
-        val currentState = _settingsState.value
-        val pinActive = currentState.settings.pinEnabled || currentState.hasPinConfigured
-        return if (shouldRelockOnForeground(pinActive, lastBackgroundedAtMillis, currentState.settings.autoLockTimeoutSec, nowMillis, pinFeatureEnabled)) {
-            _isLocked.value = true
-            true
-        } else {
-            false
-        }
-    }
-
-    fun updateDisplayPreferenceOptimistically(transform: (AppSettingsEntity) -> AppSettingsEntity) {
-        _settingsState.update { current ->
-            val candidate = transform(current.settings)
-            current.copy(
-                settings = current.settings.copy(
-                    hideAmounts = candidate.hideAmounts,
-                    themeMode = candidate.themeMode,
-                    screenshotPrivacyEnabled = candidate.screenshotPrivacyEnabled,
-                    pinEnabled = if (pinFeatureEnabled) current.settings.pinEnabled else false,
-                    biometricEnabled = if (pinFeatureEnabled && current.settings.pinEnabled && current.hasPinConfigured) {
-                        candidate.biometricEnabled
-                    } else {
-                        false
-                    }
-                )
-            )
-        }
-    }
-
-    companion object {
-        internal const val DEFAULT_MAX_TRANSIENT_FLOW_RETRIES: Int = 3
-        internal const val DEFAULT_TRANSIENT_FLOW_RETRY_DELAY_MS: Long = 100L
-        internal const val DEFAULT_HEALTHY_SUBSCRIPTION_STABILITY_MS: Long = 5_000L
-    }
-}
-
 data class NotificationActionContext(
     val action: String,
     val targetKind: String,
@@ -1252,77 +169,18 @@ data class NotificationActionContext(
     val notificationId: Int
 )
 
-internal fun resolveStartupSecurityState(
+internal fun resolveStartupSettingsState(
     seedCompleted: Boolean,
     seedError: String?,
     storedSettings: AppSettingsEntity?,
-    settingsReadError: String?,
-    hasKeystorePin: Boolean,
-    keystoreReadError: String?,
-    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
+    settingsReadError: String?
 ): SettingsLoadState {
-    if (!pinFeatureEnabled) {
-        if (seedError != null || settingsReadError != null) {
-            val err = seedError ?: settingsReadError ?: "Gagal membaca pengaturan aplikasi."
-            return SettingsLoadState(
-                isLoaded = true,
-                phase = StartupSecurityPhase.SETTINGS_DATABASE_ERROR,
-                hasPinConfigured = false,
-                settings = (storedSettings ?: DefaultSeedData.defaultSettings()).copy(
-                    pinEnabled = false,
-                    biometricEnabled = false,
-                    screenshotPrivacyEnabled = true
-                ),
-                errorMessage = err
-            )
-        }
-        if (!seedCompleted) {
-            return SettingsLoadState(
-                isLoaded = false,
-                phase = StartupSecurityPhase.LOADING,
-                hasPinConfigured = false,
-                settings = (storedSettings ?: DefaultSeedData.defaultSettings()).copy(
-                    pinEnabled = false,
-                    biometricEnabled = false
-                )
-            )
-        }
-        if (storedSettings == null) {
-            return SettingsLoadState(
-                isLoaded = true,
-                phase = StartupSecurityPhase.SETTINGS_DATABASE_ERROR,
-                hasPinConfigured = false,
-                settings = DefaultSeedData.defaultSettings().copy(
-                    pinEnabled = false,
-                    biometricEnabled = false,
-                    screenshotPrivacyEnabled = true
-                ),
-                errorMessage = "Pengaturan aplikasi belum tersedia setelah inisialisasi."
-            )
-        }
-        val phase = if (!storedSettings.hasCompletedOnboarding) {
-            StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN
-        } else {
-            StartupSecurityPhase.SETTINGS_AVAILABLE
-        }
-        return SettingsLoadState(
-            isLoaded = true,
-            phase = phase,
-            hasPinConfigured = false,
-            settings = storedSettings.copy(pinEnabled = false, biometricEnabled = false)
-        )
-    }
-
-    if (seedError != null || settingsReadError != null || keystoreReadError != null) {
-        val err = seedError ?: settingsReadError ?: keystoreReadError ?: "Gagal membaca status keamanan."
+    if (seedError != null || settingsReadError != null) {
+        val err = seedError ?: settingsReadError ?: "Gagal membaca pengaturan aplikasi."
         return SettingsLoadState(
             isLoaded = true,
             phase = StartupSecurityPhase.SETTINGS_DATABASE_ERROR,
-            hasPinConfigured = hasKeystorePin,
-            settings = (storedSettings ?: DefaultSeedData.defaultSettings()).copy(
-                pinEnabled = true,
-                screenshotPrivacyEnabled = true
-            ),
+            settings = sanitizeLegacySettings(storedSettings).copy(screenshotPrivacyEnabled = true),
             errorMessage = err
         )
     }
@@ -1330,72 +188,35 @@ internal fun resolveStartupSecurityState(
         return SettingsLoadState(
             isLoaded = false,
             phase = StartupSecurityPhase.LOADING,
-            hasPinConfigured = hasKeystorePin,
-            settings = storedSettings ?: DefaultSeedData.defaultSettings()
+            settings = sanitizeLegacySettings(storedSettings)
         )
     }
     if (storedSettings == null) {
-        return if (hasKeystorePin) {
-            SettingsLoadState(
-                isLoaded = true,
-                phase = StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH,
-                hasPinConfigured = true,
-                settings = DefaultSeedData.defaultSettings().copy(
-                    pinEnabled = true,
-                    screenshotPrivacyEnabled = true
-                ),
-                errorMessage = "Pengaturan database hilang sementara PIN Keystore masih aktif."
-            )
-        } else {
-            SettingsLoadState(
-                isLoaded = true,
-                phase = StartupSecurityPhase.SETTINGS_DATABASE_ERROR,
-                hasPinConfigured = false,
-                settings = DefaultSeedData.defaultSettings().copy(
-                    pinEnabled = true,
-                    screenshotPrivacyEnabled = true
-                ),
-                errorMessage = "Pengaturan aplikasi belum tersedia setelah inisialisasi."
-            )
-        }
-    }
-    if (storedSettings.pinEnabled || hasKeystorePin) {
-        val phase = if (storedSettings.pinEnabled && hasKeystorePin) {
-            StartupSecurityPhase.PIN_CONFIGURED
-        } else {
-            StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-        }
         return SettingsLoadState(
             isLoaded = true,
-            phase = phase,
-            hasPinConfigured = hasKeystorePin,
-            settings = storedSettings.copy(pinEnabled = true)
+            phase = StartupSecurityPhase.SETTINGS_DATABASE_ERROR,
+            settings = sanitizeLegacySettings(null).copy(screenshotPrivacyEnabled = true),
+            errorMessage = "Pengaturan aplikasi belum tersedia setelah inisialisasi."
         )
-    }
-    val phase = if (!storedSettings.hasCompletedOnboarding) {
-        StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN
-    } else {
-        StartupSecurityPhase.SETTINGS_AVAILABLE
     }
     return SettingsLoadState(
         isLoaded = true,
-        phase = phase,
-        hasPinConfigured = false,
-        settings = storedSettings
+        phase = StartupSecurityPhase.SETTINGS_AVAILABLE,
+        settings = sanitizeLegacySettings(storedSettings)
     )
 }
 
-internal fun computeEffectiveScreenshotPrivacy(
-    settingsState: SettingsLoadState,
-    isLocked: Boolean
-): Boolean {
+/**
+ * Legacy `pinEnabled` / `biometricEnabled` Room columns are retained for schema compatibility
+ * but are ignored: in-app App PIN was removed from the product. They are surfaced as false and
+ * never gate navigation, notification actions, widgets, or backups.
+ */
+internal fun sanitizeLegacySettings(stored: AppSettingsEntity?): AppSettingsEntity =
+    (stored ?: DefaultSeedData.defaultSettings()).copy(pinEnabled = false, biometricEnabled = false)
+
+internal fun computeEffectiveScreenshotPrivacy(settingsState: SettingsLoadState): Boolean {
     if (!settingsState.isLoaded) return true
-    if (isLocked) return true
-    if (settingsState.phase == StartupSecurityPhase.SETTINGS_DATABASE_ERROR ||
-        settingsState.phase == StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-    ) {
-        return true
-    }
+    if (settingsState.phase == StartupSecurityPhase.SETTINGS_DATABASE_ERROR) return true
     return settingsState.settings.screenshotPrivacyEnabled
 }
 
@@ -1426,18 +247,6 @@ internal fun applyScreenshotPrivacyFlag(window: Window, screenshotPrivacyEnabled
     } else {
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
-}
-
-internal fun shouldRelockOnForeground(
-    pinEnabled: Boolean,
-    lastBackgroundedAtMillis: Long?,
-    autoLockTimeoutSec: Int,
-    nowMillis: Long = System.currentTimeMillis(),
-    pinFeatureEnabled: Boolean = APP_PIN_FEATURE_ENABLED
-): Boolean {
-    if (!pinFeatureEnabled || !pinEnabled || lastBackgroundedAtMillis == null) return false
-    val elapsedSec = ((nowMillis - lastBackgroundedAtMillis).coerceAtLeast(0L)) / 1000L
-    return elapsedSec >= autoLockTimeoutSec.coerceAtLeast(0)
 }
 
 internal fun isValidTopLevelRoute(route: String?): Boolean =
@@ -1492,8 +301,6 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     private val actionStore = finoraApp.notificationActionStore
     private val prefsStore = finoraApp.preferencesStore
     private val mutationExecutor = SingleFlightMutationExecutor()
-    private val pinManager: PinManagerContract
-        get() = finoraApp.pinManagerProvider(finoraApp)
 
     val operationState: StateFlow<UiOperationState> = mutationExecutor.state
     val savingsContributions = repo.observeSavingsContributions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -1519,18 +326,6 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     val emergencyFundConfig = repo.observeEmergencyFundConfig().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val netWorthSnapshots = repo.observeNetWorthSnapshots().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _isVerifyingPin = MutableStateFlow(false)
-    val isVerifyingPin: StateFlow<Boolean> = _isVerifyingPin.asStateFlow()
-
-    private val _pinError = MutableStateFlow<String?>(null)
-    val pinError: StateFlow<String?> = _pinError.asStateFlow()
-
-    private val _pinErrorNonce = MutableStateFlow(0)
-    val pinErrorNonce: StateFlow<Int> = _pinErrorNonce.asStateFlow()
-
-    private val _lockoutRemainingSec = MutableStateFlow(0)
-    val lockoutRemainingSec: StateFlow<Int> = _lockoutRemainingSec.asStateFlow()
-
     private val _pendingNavTarget = MutableStateFlow<String?>(null)
     val pendingNavTarget: StateFlow<String?> = _pendingNavTarget.asStateFlow()
 
@@ -1546,49 +341,12 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     private val _notificationPersistenceError = MutableStateFlow<NotificationStoreError?>(null)
     val notificationPersistenceError: StateFlow<NotificationStoreError?> = _notificationPersistenceError.asStateFlow()
 
-    private var lastBackgroundedAtMillis: Long? = null
-    private var lockoutJob: Job? = null
     private val consumedNotificationTokens = LinkedHashSet<String>()
     private val notificationExecutionMutex = Mutex()
     private val recoveryInFlight = AtomicBoolean(false)
 
-    internal val securityController: PinSecurityController = PinSecurityController(
-        scope = viewModelScope,
-        ioDispatcher = Dispatchers.IO,
-        ensureInitialSeed = { repo.ensureInitialSeed() },
-        observeSettings = { finoraApp.settingsFlowProvider() },
-        readAuthoritativeSettings = { finoraApp.settingsReader() },
-        updateSettings = { transform -> repo.updateSettings(transform) },
-        isKeystorePinConfigured = { finoraApp.pinConfiguredChecker(finoraApp) },
-        verifyKeystorePin = { candidate -> pinManager.verifyPin(candidate) },
-        setKeystorePin = { newPin -> pinManager.setPin(newPin) },
-        clearKeystorePin = { pinManager.clearPin() },
-        prepareKeystorePin = { newPin ->
-            val mgr = pinManager
-            if (mgr is PinSecurityManager) mgr.preparePinMaterial(newPin) else newPin
-        },
-        writePreparedKeystorePin = { newPin, prepared ->
-            val mgr = pinManager
-            if (mgr is PinSecurityManager && prepared is PinSecurityManager.PreparedPinMaterial) {
-                mgr.commitPreparedPinMaterial(prepared)
-            } else {
-                mgr.setPin(newPin)
-            }
-        },
-        verifyStoredKeystorePinMatches = { newPin, prepared ->
-            val mgr = pinManager
-            if (mgr is PinSecurityManager && prepared is PinSecurityManager.PreparedPinMaterial) {
-                mgr.matchesPreparedPinMaterial(prepared)
-            } else {
-                mgr.verifyPin(newPin)
-            }
-        },
-        recordAuditLog = { action, entityId, summary -> repo.recordAuditLog(action, entityId, summary) },
-        onLockedApplied = { syncLockoutCountdown() }
-    )
-
-    val settingsState: StateFlow<SettingsLoadState> = securityController.settingsState
-    val isLocked: StateFlow<Boolean> = securityController.isLocked
+    private val _settingsState = MutableStateFlow(SettingsLoadState())
+    val settingsState: StateFlow<SettingsLoadState> = _settingsState.asStateFlow()
 
     val hideAmounts: StateFlow<Boolean> = settingsState
         .map { it.settings.hideAmounts }
@@ -1696,12 +454,12 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         restorePersistedNotificationStateAsync()
-        startSecurityInitialization()
+        startSettingsInitialization()
         viewModelScope.launch(Dispatchers.IO) {
-            combine(settingsState, isLocked, _pendingNotificationAction) { state, locked, pending ->
-                Triple(state, locked, pending)
-            }.collect { (state, locked, pending) ->
-                drainPendingNotificationsIfUnlocked(state, locked, pending)
+            combine(settingsState, _pendingNotificationAction) { state, pending ->
+                state to pending
+            }.collect { (state, pending) ->
+                drainPendingNotificationsIfReady(state, pending)
             }
         }
     }
@@ -1749,11 +507,37 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun retrySecurityInitialization() {
-        startSecurityInitialization()
+        startSettingsInitialization()
     }
 
-    private fun startSecurityInitialization() {
-        securityController.start()
+    private fun startSettingsInitialization() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val seedRes = runCatchingCancellable { repo.ensureInitialSeed() }
+            val seedError = seedRes.exceptionOrNull()?.message
+            val readRes = if (seedError == null) {
+                runCatchingCancellable { finoraApp.settingsReader() }
+            } else {
+                Result.failure(IllegalStateException(seedError))
+            }
+            val resolved = resolveStartupSettingsState(
+                seedCompleted = seedError == null,
+                seedError = seedError,
+                storedSettings = readRes.getOrNull(),
+                settingsReadError = readRes.exceptionOrNull()?.message
+            )
+            _settingsState.value = resolved
+            if (seedError == null && resolved.phase == StartupSecurityPhase.SETTINGS_AVAILABLE) {
+                finoraApp.settingsFlowProvider().collect { stored ->
+                    _settingsState.update { current ->
+                        if (stored == null || !current.isLoaded) {
+                            current
+                        } else {
+                            current.copy(settings = sanitizeLegacySettings(stored))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun clearLaunchIntentExtras(intent: Intent) {
@@ -1766,12 +550,8 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         intent.removeExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN)
     }
 
-    private fun isUnlockedAndSecurityReady(state: SettingsLoadState, locked: Boolean): Boolean {
-        if (locked || !state.isLoaded) return false
-        return state.phase != StartupSecurityPhase.LOADING &&
-            state.phase != StartupSecurityPhase.SETTINGS_DATABASE_ERROR &&
-            state.phase != StartupSecurityPhase.SECURITY_CONFIGURATION_MISMATCH
-    }
+    private fun isSettingsReady(state: SettingsLoadState): Boolean =
+        state.isLoaded && state.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
 
     private fun isValidPendingNotificationAction(action: PendingNotificationAction): Boolean =
         action.token.isNotBlank() &&
@@ -1955,12 +735,11 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun drainPendingNotificationsIfUnlocked(
+    private suspend fun drainPendingNotificationsIfReady(
         state: SettingsLoadState,
-        locked: Boolean,
         pending: PendingNotificationAction?
     ) {
-        if (pending == null || !isUnlockedAndSecurityReady(state, locked)) return
+        if (pending == null || !isSettingsReady(state)) return
         if (pending.lastError != null) return
 
         notificationExecutionMutex.withLock {
@@ -1969,8 +748,7 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
 
             while (processedInPass.size < MAX_NOTIFICATION_DRAIN_PER_PASS) {
                 val currentState = settingsState.value
-                val currentLocked = isLocked.value
-                if (!isUnlockedAndSecurityReady(currentState, currentLocked)) {
+                if (!isSettingsReady(currentState)) {
                     break
                 }
 
@@ -2155,210 +933,29 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun submitPin(candidate: String) {
-        if (!APP_PIN_FEATURE_ENABLED) return
-        val currentState = settingsState.value
-        if (!currentState.isLoaded) return
-        if (!currentState.settings.pinEnabled && !currentState.hasPinConfigured) {
-            return
-        }
-        if (_isVerifyingPin.value) return
-        _isVerifyingPin.value = true
-
-        viewModelScope.launch(Dispatchers.IO) {
-            var wrongHandled = false
-            val res = securityController.verifyAndUnlock(
-                candidate = candidate,
-                onWrongPin = {
-                    wrongHandled = true
-                    val remaining = runCatching { pinManager.getLockoutRemainingSec() }.getOrDefault(0)
-                    _lockoutRemainingSec.value = remaining
-                    _pinError.value = if (remaining > 0) {
-                        "Terlalu banyak percobaan salah."
-                    } else {
-                        val attempts = runCatching { pinManager.getFailedAttempts() }.getOrDefault(0)
-                        "PIN salah ($attempts/5)."
-                    }
-                    _pinErrorNonce.value += 1
-                    if (remaining > 0) startLockoutTicker()
-                }
-            )
-            if (res.isFailure) {
-                _pinError.value = res.exceptionOrNull()?.message ?: "Gagal menyinkronkan pengaturan PIN ke database."
-            } else if (!wrongHandled && res.getOrDefault(false)) {
-                _pinError.value = null
-                _lockoutRemainingSec.value = 0
-                lockoutJob?.cancel()
-            }
-            _isVerifyingPin.value = false
-        }
-    }
-
-    fun verifyPinForSecurityAction(candidate: String, onResult: (Boolean) -> Unit) {
-        if (!APP_PIN_FEATURE_ENABLED) {
-            onResult(false)
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = runCatching {
-                pinManager.hasPinConfigured() && pinManager.verifyPin(candidate)
-            }.getOrDefault(false)
-            withContext(Dispatchers.Main) {
-                onResult(ok)
-            }
-        }
-    }
-
-    fun recoverMissingKeystorePin(newPin: String, onResult: (Result<Unit>) -> Unit) {
-        if (!APP_PIN_FEATURE_ENABLED) {
-            onResult(Result.failure(UnsupportedOperationException("Fitur pemulihan PIN ditangguhkan untuk rilis ini.")))
-            return
-        }
-        if (!recoveryInFlight.compareAndSet(false, true)) {
-            onResult(Result.failure(IllegalStateException("Proses pemulihan sedang berlangsung.")))
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = try {
-                securityController.recoverMissingKeystorePin(newPin).also { outcome ->
-                    if (outcome.isSuccess) {
-                        _pinError.value = null
-                        _lockoutRemainingSec.value = 0
-                        lockoutJob?.cancel()
-                    }
-                }
-            } finally {
-                recoveryInFlight.set(false)
-            }
-            withContext(Dispatchers.Main) {
-                onResult(res)
-            }
-        }
-    }
-
-    fun onBiometricAuthenticated() {
-        if (!APP_PIN_FEATURE_ENABLED) return
-        val currentState = settingsState.value
-        if (!currentState.settings.biometricEnabled) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = securityController.onBiometricAuthenticated()
-            if (res.isSuccess) {
-                _pinError.value = null
-                _lockoutRemainingSec.value = 0
-                lockoutJob?.cancel()
-            } else {
-                _pinError.value = res.exceptionOrNull()?.message ?: "Gagal membuka kunci biometrik."
-            }
-        }
-    }
-
-    fun onBiometricError(message: String) {
-        if (!APP_PIN_FEATURE_ENABLED) return
-        if (message.isNotBlank()) {
-            _pinError.value = message
-        }
-    }
-
-    fun lockNow() {
-        if (!APP_PIN_FEATURE_ENABLED) return
-        if (securityController.lockNow()) {
-            syncLockoutCountdown()
-        }
-    }
-
-    fun onAppBackgrounded(nowMillis: Long = System.currentTimeMillis()) {
-        lastBackgroundedAtMillis = nowMillis
-    }
-
-    fun onAppForegrounded(nowMillis: Long = System.currentTimeMillis()) {
-        if (APP_PIN_FEATURE_ENABLED && securityController.relockOnForegroundIfTimedOut(lastBackgroundedAtMillis, nowMillis)) {
-            syncLockoutCountdown()
-        }
-        lastBackgroundedAtMillis = null
-    }
-
-    private fun syncLockoutCountdown() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val remaining = runCatching { pinManager.getLockoutRemainingSec() }.getOrDefault(0)
-            _lockoutRemainingSec.value = remaining
-            if (remaining > 0) startLockoutTicker()
-        }
-    }
-
-    private fun startLockoutTicker() {
-        lockoutJob?.cancel()
-        lockoutJob = viewModelScope.launch(Dispatchers.IO) {
-            while (true) {
-                val rem = runCatching { pinManager.getLockoutRemainingSec() }.getOrDefault(0)
-                _lockoutRemainingSec.value = rem
-                if (rem <= 0) break
-                delay(1000L)
-            }
-        }
+    private fun updateSettingsOptimistically(transform: (AppSettingsEntity) -> AppSettingsEntity) {
+        _settingsState.update { current -> current.copy(settings = transform(current.settings)) }
     }
 
     fun toggleHideAmounts() {
         val nextHide = !settingsState.value.settings.hideAmounts
-        securityController.updateDisplayPreferenceOptimistically { it.copy(hideAmounts = nextHide) }
+        updateSettingsOptimistically { it.copy(hideAmounts = nextHide) }
         viewModelScope.launch(Dispatchers.IO) {
             repo.updateSettings { it.copy(hideAmounts = nextHide) }
         }
     }
 
     fun setThemeMode(mode: ThemeMode) {
-        securityController.updateDisplayPreferenceOptimistically { it.copy(themeMode = mode) }
+        updateSettingsOptimistically { it.copy(themeMode = mode) }
         viewModelScope.launch(Dispatchers.IO) {
             repo.updateSettings { it.copy(themeMode = mode) }
         }
     }
 
     fun setScreenshotPrivacy(enabled: Boolean) {
-        securityController.updateDisplayPreferenceOptimistically { it.copy(screenshotPrivacyEnabled = enabled) }
+        updateSettingsOptimistically { it.copy(screenshotPrivacyEnabled = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
             repo.updateSettings { it.copy(screenshotPrivacyEnabled = enabled) }
-        }
-    }
-
-    fun enablePin(newPin: String, onResult: (Result<Unit>) -> Unit = {}) {
-        if (!APP_PIN_FEATURE_ENABLED) {
-            onResult(Result.failure(UnsupportedOperationException("Fitur kunci PIN ditangguhkan untuk rilis ini.")))
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val callbackResult = securityController.enablePin(newPin)
-            withContext(Dispatchers.Main) {
-                onResult(callbackResult)
-            }
-        }
-    }
-
-    fun disablePin(currentPin: String, onResult: (Boolean) -> Unit = {}) {
-        if (!APP_PIN_FEATURE_ENABLED) {
-            onResult(false)
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val verified = securityController.disablePin(currentPin)
-            if (verified) {
-                _pinError.value = null
-                _lockoutRemainingSec.value = 0
-                lockoutJob?.cancel()
-            }
-            withContext(Dispatchers.Main) {
-                onResult(verified)
-            }
-        }
-    }
-
-    fun setBiometricEnabled(enabled: Boolean) {
-        if (!APP_PIN_FEATURE_ENABLED) return
-        val current = settingsState.value
-        if (enabled && (!current.settings.pinEnabled || !current.hasPinConfigured)) return
-        securityController.updateDisplayPreferenceOptimistically { it.copy(biometricEnabled = enabled) }
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.updateSettings { cur ->
-                if (enabled && !cur.pinEnabled) cur else cur.copy(biometricEnabled = enabled)
-            }
         }
     }
 
@@ -2840,7 +1437,7 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setNotificationsEnabledAction(enabled: Boolean) {
-        securityController.updateDisplayPreferenceOptimistically { it.copy(notificationsEnabled = enabled) }
+        updateSettingsOptimistically { it.copy(notificationsEnabled = enabled) }
         viewModelScope.launch(Dispatchers.IO) {
             repo.updateSettings { it.copy(notificationsEnabled = enabled) }
         }
@@ -2899,7 +1496,6 @@ class MainActivity : FragmentActivity() {
             }
 
             val settingsState by vm.settingsState.collectAsState()
-            val isLocked by vm.isLocked.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val isDarkTheme = when (settingsState.settings.themeMode) {
                 ThemeMode.DARK -> true
@@ -2923,8 +1519,8 @@ class MainActivity : FragmentActivity() {
                 )
             }
 
-            val effectiveScreenshotPrivacy = remember(settingsState, isLocked) {
-                computeEffectiveScreenshotPrivacy(settingsState, isLocked)
+            val effectiveScreenshotPrivacy = remember(settingsState) {
+                computeEffectiveScreenshotPrivacy(settingsState)
             }
             LaunchedEffect(effectiveScreenshotPrivacy) {
                 applyScreenshotPrivacyFlag(window, effectiveScreenshotPrivacy)
@@ -2936,19 +1532,7 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        viewModelRef?.onAppForegrounded()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) {
-            viewModelRef?.onAppBackgrounded()
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
+    public override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModelRef?.enqueueLaunchIntent(intent)
@@ -2980,20 +1564,11 @@ fun FinoraRoot(
     vm: FinoraViewModel = viewModel()
 ) {
     val settingsState by vm.settingsState.collectAsState()
-    val isLocked by vm.isLocked.collectAsState()
-    val isVerifyingPin by vm.isVerifyingPin.collectAsState()
-    val pinError by vm.pinError.collectAsState()
-    val pinErrorNonce by vm.pinErrorNonce.collectAsState()
-    val lockoutRemainingSec by vm.lockoutRemainingSec.collectAsState()
     val pendingRoute by vm.pendingNavTarget.collectAsState()
     val pendingQuickTxType by vm.pendingQuickTxType.collectAsState()
     val pendingNotificationAction by vm.pendingNotificationAction.collectAsState()
     val activeNotificationContext by vm.activeNotificationContext.collectAsState()
     val notificationPersistenceError by vm.notificationPersistenceError.collectAsState()
-
-    val context = LocalContext.current
-    val biometricAuthenticator =
-        (context.applicationContext as? FinoraApp)?.biometricAuthenticator ?: BiometricAuthHelper
 
     if (!settingsState.isLoaded) {
         Box(
@@ -3051,34 +1626,6 @@ fun FinoraRoot(
         return
     }
 
-    if (APP_PIN_FEATURE_ENABLED && isLocked) {
-        val activity = context as? FragmentActivity
-        val biometricAvailable = remember(context, biometricAuthenticator) {
-            biometricAuthenticator.canAuthenticate(context)
-        }
-        PinLockScreen(
-            biometricEnabled = settingsState.settings.biometricEnabled,
-            biometricAvailable = biometricAvailable,
-            hasPinConfigured = settingsState.hasPinConfigured,
-            isVerifying = isVerifyingPin,
-            errorNonce = pinErrorNonce,
-            lockoutRemainingSec = lockoutRemainingSec,
-            errorMessage = pinError,
-            onSubmitPin = vm::submitPin,
-            onRequestBiometric = {
-                if (activity != null && settingsState.settings.biometricEnabled && biometricAvailable) {
-                    biometricAuthenticator.prompt(
-                        activity = activity,
-                        onSuccess = vm::onBiometricAuthenticated,
-                        onError = vm::onBiometricError
-                    )
-                }
-            },
-            onRecoverKeystoreWithNewPin = vm::recoverMissingKeystorePin
-        )
-        return
-    }
-
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: "home"
@@ -3090,8 +1637,8 @@ fun FinoraRoot(
     val homeListState = rememberLazyListState()
     val txListState = rememberLazyListState()
 
-    LaunchedEffect(isLocked, settingsState.isLoaded, pendingRoute) {
-        if (!isLocked && settingsState.isLoaded && pendingRoute != null) {
+    LaunchedEffect(settingsState.phase, pendingRoute) {
+        if (settingsState.phase == StartupSecurityPhase.SETTINGS_AVAILABLE && pendingRoute != null) {
             navigateTopLevel(navController, pendingRoute!!)
             vm.consumePendingNavTarget()
         }
@@ -3370,18 +1917,9 @@ fun FinoraRoot(
             composable(FinoraRoutes.SETTINGS) {
                 SettingsScreenContent(
                     settings = settingsState.settings,
-                    hasPinConfigured = settingsState.hasPinConfigured,
-                    biometricAvailable = remember(context, biometricAuthenticator) {
-                        biometricAuthenticator.canAuthenticate(context)
-                    },
                     onSetThemeMode = vm::setThemeMode,
                     onToggleHideAmounts = vm::toggleHideAmounts,
-                    onSetScreenshotPrivacy = vm::setScreenshotPrivacy,
-                    onVerifyPin = vm::verifyPinForSecurityAction,
-                    onEnablePin = vm::enablePin,
-                    onDisablePin = vm::disablePin,
-                    onSetBiometricEnabled = vm::setBiometricEnabled,
-                    onLockNow = vm::lockNow
+                    onSetScreenshotPrivacy = vm::setScreenshotPrivacy
                 )
             }
 
@@ -3626,24 +2164,10 @@ fun FinoraRoot(
 @Composable
 private fun SettingsScreenContent(
     settings: AppSettingsEntity,
-    hasPinConfigured: Boolean,
-    biometricAvailable: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
     onToggleHideAmounts: () -> Unit,
-    onSetScreenshotPrivacy: (Boolean) -> Unit,
-    onVerifyPin: (String, (Boolean) -> Unit) -> Unit,
-    onEnablePin: (String, (Result<Unit>) -> Unit) -> Unit,
-    onDisablePin: (String, (Boolean) -> Unit) -> Unit,
-    onSetBiometricEnabled: (Boolean) -> Unit,
-    onLockNow: () -> Unit
+    onSetScreenshotPrivacy: (Boolean) -> Unit
 ) {
-    var showSetPinDialog by remember { mutableStateOf(false) }
-    var showDisablePinDialog by remember { mutableStateOf(false) }
-    var showDisablePrivacyPinDialog by remember { mutableStateOf(false) }
-    var pinDraft by remember { mutableStateOf("") }
-    var pinDialogError by remember { mutableStateOf<String?>(null) }
-    var dialogBusy by remember { mutableStateOf(false) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3735,264 +2259,29 @@ private fun SettingsScreenContent(
                     }
                     Switch(
                         checked = settings.screenshotPrivacyEnabled,
-                        onCheckedChange = { checked ->
-                            if (APP_PIN_FEATURE_ENABLED && !checked && settings.pinEnabled && hasPinConfigured) {
-                                pinDraft = ""
-                                pinDialogError = null
-                                dialogBusy = false
-                                showDisablePrivacyPinDialog = true
-                            } else {
-                                onSetScreenshotPrivacy(checked)
-                            }
-                        },
+                        onCheckedChange = { checked -> onSetScreenshotPrivacy(checked) },
                         modifier = Modifier.testTag("switch_screenshot_privacy")
                     )
                 }
             }
         }
 
-        if (APP_PIN_FEATURE_ENABLED) {
-            // PIN & Biometric Security
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Kunci Aplikasi", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Kunci PIN", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                when {
-                                    settings.pinEnabled && hasPinConfigured -> "Aktif (PBKDF2 Keystore)"
-                                    settings.pinEnabled && !hasPinConfigured -> "PIN Keystore perlu dipulihkan"
-                                    else -> "Belum aktif"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                pinDraft = ""
-                                pinDialogError = null
-                                dialogBusy = false
-                                if (settings.pinEnabled && hasPinConfigured) {
-                                    showDisablePinDialog = true
-                                } else {
-                                    showSetPinDialog = true
-                                }
-                            },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("settings_pin_action_button")
-                        ) {
-                            Text(
-                                when {
-                                    settings.pinEnabled && hasPinConfigured -> "Nonaktifkan"
-                                    settings.pinEnabled && !hasPinConfigured -> "Pulihkan PIN"
-                                    else -> "Atur PIN"
-                                }
-                            )
-                        }
-                    }
-
-                    if (settings.pinEnabled && hasPinConfigured) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Autentikasi Biometrik", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    if (biometricAvailable) "Sidik jari / wajah siap digunakan" else "Perangkat keras biometrik belum tersedia",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = settings.biometricEnabled,
-                                enabled = biometricAvailable,
-                                onCheckedChange = onSetBiometricEnabled,
-                                modifier = Modifier.testTag("switch_biometric")
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onLockNow,
-                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag("settings_lock_now_button")
-                        ) {
-                            Text("Kunci Aplikasi Sekarang")
-                        }
-                    }
-                }
-            }
-        } else {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text("Keamanan Perangkat", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "FINORA mengandalkan kunci layar sistem perangkat Anda. Fitur PIN & biometrik dalam aplikasi ditangguhkan untuk rilis mendatang.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("settings_deferred_pin_notice")
-                    )
-                }
+                Text("Keamanan Perangkat", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "FINORA mengandalkan kunci layar perangkat Android Anda. Aplikasi ini tidak memiliki PIN internal atau kunci biometrik sendiri.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("settings_device_security_notice")
+                )
             }
         }
-    }
-
-    if (APP_PIN_FEATURE_ENABLED && showSetPinDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!dialogBusy) showSetPinDialog = false },
-            title = { Text("Atur PIN Keamanan") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Masukkan 4–8 digit angka PIN baru.", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(
-                        value = pinDraft,
-                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) pinDraft = it },
-                        label = { Text("PIN Baru") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier.testTag("settings_set_pin_input")
-                    )
-                    if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !dialogBusy,
-                    onClick = {
-                        dialogBusy = true
-                        onEnablePin(pinDraft) { res ->
-                            dialogBusy = false
-                            if (res.isSuccess) {
-                                showSetPinDialog = false
-                            } else {
-                                pinDialogError = res.exceptionOrNull()?.message ?: "PIN harus 4–8 digit."
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("settings_set_pin_confirm")
-                ) { Text("Simpan") }
-            },
-            dismissButton = {
-                TextButton(enabled = !dialogBusy, onClick = { showSetPinDialog = false }) { Text("Batal") }
-            }
-        )
-    }
-
-    if (APP_PIN_FEATURE_ENABLED && showDisablePinDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!dialogBusy) showDisablePinDialog = false },
-            title = { Text("Nonaktifkan PIN") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Masukkan PIN saat ini untuk menonaktifkan kunci.", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(
-                        value = pinDraft,
-                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) pinDraft = it },
-                        label = { Text("PIN Saat Ini") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier.testTag("settings_disable_pin_input")
-                    )
-                    if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !dialogBusy,
-                    onClick = {
-                        dialogBusy = true
-                        onDisablePin(pinDraft) { ok ->
-                            dialogBusy = false
-                            if (ok) {
-                                showDisablePinDialog = false
-                            } else {
-                                pinDialogError = "PIN saat ini salah."
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("settings_disable_pin_confirm")
-                ) { Text("Nonaktifkan") }
-            },
-            dismissButton = {
-                TextButton(enabled = !dialogBusy, onClick = { showDisablePinDialog = false }) { Text("Batal") }
-            }
-        )
-    }
-
-    if (APP_PIN_FEATURE_ENABLED && showDisablePrivacyPinDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!dialogBusy) showDisablePrivacyPinDialog = false },
-            title = { Text("Konfirmasi PIN Privasi") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Masukkan PIN Anda untuk menonaktifkan blokir screenshot saat aplikasi terbuka.", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(
-                        value = pinDraft,
-                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) pinDraft = it },
-                        label = { Text("PIN Saat Ini") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier.testTag("screenshot_privacy_pin_input")
-                    )
-                    if (!pinDialogError.isNullOrBlank()) {
-                        Text(pinDialogError!!, color = FinoraTheme.colors.error, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !dialogBusy,
-                    onClick = {
-                        dialogBusy = true
-                        onVerifyPin(pinDraft) { ok ->
-                            dialogBusy = false
-                            if (ok) {
-                                onSetScreenshotPrivacy(false)
-                                showDisablePrivacyPinDialog = false
-                            } else {
-                                pinDialogError = "PIN saat ini salah."
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("screenshot_privacy_pin_confirm_button")
-                ) { Text("Konfirmasi") }
-            },
-            dismissButton = {
-                TextButton(enabled = !dialogBusy, onClick = { showDisablePrivacyPinDialog = false }) { Text("Batal") }
-            },
-            modifier = Modifier.testTag("screenshot_privacy_pin_dialog")
-        )
     }
 }

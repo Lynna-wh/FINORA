@@ -1,23 +1,23 @@
 # Arsitektur Keamanan & Privasi FINORA (v1.1)
 
-> **Catatan Kebijakan Rilis Saat Ini (`SECURITY_PRIVACY.md` — Menggantikan Status PIN Aktif):**
-> **App-level PIN & pembukaan kunci Biometrik yang bergantung pada PIN berstatus DEFERRED (`APP_PIN_FEATURE_ENABLED = false`) pada aplikasi Android native.**
-> Startup, resume, navigasi, process recreation, widget Glance, dan aksi notifikasi **tidak** memblokir atau meminta PIN dalam aplikasi; nilai legacy PIN/biometrik diabaikan secara aman dan non-destruktif tanpa menghapus data pengguna.
+> **Catatan Kebijakan Rilis Saat Ini:**
+> **App-level PIN dan kunci Biometrik telah DIHAPUS sepenuhnya dari aplikasi Android native** (`PinSecurityManager`, `PinLockScreen`, `PinSecurityController`, `APP_PIN_FEATURE_ENABLED`, dependensi `androidx.biometric` dan `androidx.security-crypto` tidak ada lagi di source maupun APK).
+> Startup, resume, navigasi, process recreation, widget Glance, dan aksi notifikasi **tidak** memblokir atau meminta PIN/biometrik; kolom legacy Room `pinEnabled`/`biometricEnabled` diabaikan secara aman dan non-destruktif (tetap tersimpan, tidak pernah mengunci aplikasi) tanpa menghapus data pengguna.
 >
 > **Cakupan per platform:**
-> - **Android native (`android/`)**: App PIN dan biometrik bergantung PIN DITANGGUHKAN. Perlindungan yang aktif: `FLAG_SECURE` (opsional), `hideAmounts`, cadangan terenkripsi AES-256-GCM, validasi impor/pemulihan, masking nominal pada widget & notifikasi, `NotificationActionReceiver` `exported="false"`, serta `PendingIntent.FLAG_IMMUTABLE`.
-> - **Pratinjau Web (`src/`)**: memiliki fitur kunci PIN PBKDF2 tersendiri yang aktif di pratinjau web; dokumentasi di bawah adalah catatan historis/desain untuk perilaku tersebut.
+> - **Android native (`android/`)**: tidak ada App PIN maupun kunci biometrik dalam aplikasi; keamanan mengandalkan kunci layar perangkat Android. Perlindungan yang aktif: `FLAG_SECURE` (opsional), `hideAmounts`, cadangan terenkripsi AES-256-GCM, validasi impor/pemulihan, masking nominal pada widget & notifikasi, `NotificationActionReceiver` `exported="false"`, serta `PendingIntent.FLAG_IMMUTABLE`.
+> - **Pratinjau Web (`src/`)**: implementasi PIN (`PinLockScreen.tsx`, `hashPinPBKDF2`, `verifyPinPBKDF2`, formulir onboarding/pengaturan PIN) juga telah DIHAPUS; kolom legacy pada snapshot IndexedDB diabaikan. Cadangan AES-256-GCM + PBKDF2 + SHA-256 tetap aktif; dokumentasi di bawah adalah catatan historis P0.
 > Perlindungan independen tetap **AKTIF**: `FLAG_SECURE`, `hideAmounts`, enkripsi cadangan terautentikasi (`BackupCryptoManager` AES-256-GCM + SHA-256), `NotificationActionStore`, `NotificationActionReceiver` (`exported="false"` + `FLAG_IMMUTABLE`), validasi SAF/impor, dan arsitektur offline-first tanpa izin `INTERNET`.
 > Bagian di bawah ini tetap dipertahankan sebagai catatan historis desain P0.
 
-## 1. Perlindungan PIN, Widget, & Autentikasi *(Catatan Historis P0 — PIN Ditangguhkan)*
+## 1. Perlindungan PIN, Widget, & Autentikasi *(Catatan Historis P0 — Implementasi PIN Android & Web Telah Dihapus)*
 
 - **Tanpa PIN Teks Polos**: PIN di-hash menggunakan `PBKDF2-HMAC-SHA256` (100.000 iterasi) dengan salt acak 16-byte per pengguna.
 - **Batas Percobaan & Cooldown**: Setelah 5 kali kegagalan verifikasi PIN, aplikasi memberlakukan jeda kunci bertingkat (`30 detik`, `60 detik`, dst. hingga `300 detik`).
-- **Android Keystore & Biometrik**: Pada proyek Android native (`SecurityManagers.kt`), hash PIN dan metadata disimpan di `EncryptedSharedPreferences` yang dilindungi Android Keystore `MasterKey` (AES-256-GCM), serta mendukung `BiometricPrompt`.
+- **Android Keystore & Biometrik (dihapus)**: implementasi lama di `SecurityManagers.kt` (`PinSecurityManager`, `EncryptedSharedPreferences`, `BiometricPrompt`) telah dihapus; yang tersisa hanya `BackupCryptoManager` (AES-256-GCM + PBKDF2 + SHA-256 untuk cadangan).
 - **Privasi Layar Android, Widget M22 & Notifikasi M23**:
   - `MainActivity` mengaktifkan `WindowManager.LayoutParams.FLAG_SECURE` untuk mencegah tangkapan layar pada aplikasi.
-  - Jetpack Glance Widgets A–E (`FinoraGlanceWidgets.kt`) serta simulator web mematuhi pengaturan `hideAmounts` dan `pinEnabled` (menyamarkan nominal saat terkunci atau mode privasi aktif).
+  - Jetpack Glance Widgets A–E (`FinoraGlanceWidgets.kt`) dan simulator web (`src/screens/WidgetsNotificationsSimulatorScreen.tsx`) menyamarkan nominal saat `hideAmounts` aktif atau pengaturan belum tersedia; flag legacy `pinEnabled` diabaikan.
   - `NotificationActionReceiver` dideklarasikan dengan `android:exported="false"`, `PendingIntent.FLAG_IMMUTABLE`, dan validasi payload eksplisit agar aplikasi eksternal tidak dapat memalsukan aksi pembayaran.
 
 ## 2. Keamanan Impor CSV / XLSX & Cadangan
@@ -27,7 +27,7 @@
 - **Validasi Pra-Restore**: Berkas cadangan didekripsi, diverifikasi checksum `SHA-256`, versi skema (`v2` dan `v3`), dan audit konsistensi buku besar *sebelum* mengganti basis data aktif.
 - **Kejujuran Status Enkripsi Database**:
   - Pada pratinjau web, penyimpanan IndexedDB menggunakan isolasi *origin* browser (tidak dienkripsi di level IndexedDB), sementara berkas ekspor cadangan terenkripsi memakai WebCrypto `AES-256-GCM` yang diuji oleh suite Vitest.
-  - Pada Android native, `EncryptedSharedPreferences` melindungi kredensial PIN; enkripsi SQLite tingkat berkas penuh memerlukan integrasi dan pengujian dependensi natif saat build Gradle lokal sehingga tidak diklaim aktif sebelum terverifikasi di runtime Android.
+  - Pada Android native tidak ada lagi `EncryptedSharedPreferences` (dihapus bersama PIN); enkripsi SQLite tingkat berkas penuh memerlukan integrasi dan pengujian dependensi natif saat build Gradle lokal sehingga tidak diklaim aktif sebelum terverifikasi di runtime Android.
 
 ## 3. Nol Transmisi Eksternal
 

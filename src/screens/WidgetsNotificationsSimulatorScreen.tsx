@@ -4,7 +4,6 @@ import {
   Clock,
   Eye,
   EyeOff,
-  Lock,
   Plus,
   Smartphone,
   Wallet,
@@ -37,11 +36,10 @@ export function WidgetsNotificationsSimulatorScreen({
   onMarkSubscriptionPaid: (subscriptionId: string) => Promise<void>;
   onSnoozeNotification: (targetKind: 'SUBSCRIPTION' | 'REMINDER', targetId: string) => Promise<void>;
 }) {
-  const [simulateLockedPin, setSimulateLockedPin] = useState(snapshot.settings.pinEnabled);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const hideAmounts = snapshot.settings.hideAmounts || simulateLockedPin;
+  const hideAmounts = snapshot.settings.hideAmounts;
 
   const position = useMemo(() => computeFinancialPosition(snapshot), [snapshot]);
   const monthSummary = useMemo(
@@ -100,14 +98,6 @@ export function WidgetsNotificationsSimulatorScreen({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSimulateLockedPin((v) => !v)}
-            className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>{simulateLockedPin ? 'Mode PIN Terkunci: Aktif' : 'Simulasi PIN Terkunci'}</span>
-          </button>
           <button
             type="button"
             onClick={onToggleHideAmounts}

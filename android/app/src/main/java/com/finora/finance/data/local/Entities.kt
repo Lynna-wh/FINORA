@@ -268,8 +268,11 @@ data class AppSettingsEntity(
     val firstDayOfWeek: Int = 1,
     val defaultAccountId: String? = null,
     val hideAmounts: Boolean = false,
+    /** Legacy persisted column retained for Room schema compatibility; ignored by the app (no App PIN). */
     val pinEnabled: Boolean = false,
+    /** Legacy persisted column retained for Room schema compatibility; ignored by the app (no App PIN biometrics). */
     val biometricEnabled: Boolean = false,
+    /** Legacy persisted column retained for Room schema compatibility; ignored by the app. */
     val autoLockTimeoutSec: Int = 60,
     val screenshotPrivacyEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,

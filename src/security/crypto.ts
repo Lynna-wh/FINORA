@@ -71,57 +71,6 @@ export async function sha256Hex(input: string): Promise<string> {
   return toHex(digest);
 }
 
-/**
- * Hashes a 6-digit PIN using PBKDF2-HMAC-SHA256 (100,000 iterations, 16-byte random salt).
- * Never stores plaintext PINs.
- */
-export async function hashPinPBKDF2(
-  pin: string,
-  existingSaltBase64?: string,
-): Promise<{ hashBase64: string; saltBase64: string }> {
-  if (!/^\d{4,8}$/.test(pin)) {
-    throw new Error('PIN harus terdiri dari 4 hingga 8 digit angka.');
-  }
-  const subtle = getSubtleCrypto();
-  const saltBytes = existingSaltBase64 ? fromBase64(existingSaltBase64) : generateRandomBytes(16);
-  const keyMaterial = await subtle.importKey(
-    'raw',
-    textEncoder.encode(pin),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  const derived = await subtle.deriveBits(
-    {
-      name: 'PBKDF2',
-      salt: saltBytes.buffer as ArrayBuffer,
-      iterations: 100_000,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    256,
-  );
-  return {
-    hashBase64: toBase64(new Uint8Array(derived)),
-    saltBase64: toBase64(saltBytes),
-  };
-}
-
-export async function verifyPinPBKDF2(
-  candidatePin: string,
-  storedHashBase64: string,
-  storedSaltBase64: string,
-): Promise<boolean> {
-  if (!/^\d{4,8}$/.test(candidatePin)) return false;
-  const { hashBase64 } = await hashPinPBKDF2(candidatePin, storedSaltBase64);
-  if (hashBase64.length !== storedHashBase64.length) return false;
-  let diff = 0;
-  for (let i = 0; i < hashBase64.length; i++) {
-    diff |= hashBase64.charCodeAt(i) ^ storedHashBase64.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
 async function deriveAesKey(passphrase: string, saltBytes: Uint8Array, iterations = 120_000): Promise<CryptoKey> {
   const subtle = getSubtleCrypto();
   const baseKey = await subtle.importKey(
@@ -156,7 +105,7 @@ export async function createBackupEnvelope(
     ...snapshot,
     settings: {
       ...snapshot.settings,
-      // Do not export volatile lockout state or raw PIN hashes across device backups
+      // Legacy persisted lockout fields are neutralised in exported backups (no in-app PIN exists)
       pinFailedAttempts: 0,
       pinLockedUntilMillis: null,
     },

@@ -12,9 +12,7 @@ import {
 import { formatIDR, getPeriodRange, parseRupiahInput } from '../src/domain/formatters';
 import {
   createBackupEnvelope,
-  hashPinPBKDF2,
   validateAndParseBackupEnvelope,
-  verifyPinPBKDF2,
 } from '../src/security/crypto';
 import {
   generateFinancialPdf,
@@ -271,12 +269,7 @@ describe('Transaction Audit Trail, Reversal, Recurring Idempotency & Reconciliat
 });
 
 describe('Security, Encrypted Backup, CSV Import/Export, XLSX, PDF & Demo Isolation', () => {
-  it('hashes PIN with PBKDF2-SHA256 and validates encrypted AES-256-GCM backups', async () => {
-    const { hashBase64, saltBase64 } = await hashPinPBKDF2('482910');
-    expect(hashBase64).not.toContain('482910');
-    expect(await verifyPinPBKDF2('482910', hashBase64, saltBase64)).toBe(true);
-    expect(await verifyPinPBKDF2('000000', hashBase64, saltBase64)).toBe(false);
-
+  it('validates encrypted AES-256-GCM backups', async () => {
     const repo = new FinoraRepository();
     await repo.loadDemoData();
     const snap = repo.getSnapshot();

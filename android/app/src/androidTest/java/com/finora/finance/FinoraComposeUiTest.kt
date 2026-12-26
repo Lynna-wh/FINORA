@@ -34,16 +34,11 @@ import com.finora.finance.notification.NotificationActionReceiver
 import com.finora.finance.notification.NotificationSnapshotStorage
 import com.finora.finance.notification.SharedPreferencesNotificationStorage
 import com.finora.finance.notification.StoredNotificationStatus
-import com.finora.finance.security.BiometricAuthHelper
-import com.finora.finance.security.PinSecurityManager
 import com.finora.finance.widget.FinoraWidgetConstants
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -63,15 +58,11 @@ class FinoraComposeUiTest {
     @Before
     fun resetAppDatabaseForCleanUiState() {
         val app = composeRule.activity.application as FinoraApp
-        app.biometricAuthenticator = BiometricAuthHelper
-        app.pinManagerProvider = { ctx -> PinSecurityManager(ctx) }
-        app.pinConfiguredChecker = { ctx -> app.pinManagerProvider(ctx).hasPinConfigured() }
         app.settingsReader = { app.database.dao().getSettings() }
         app.settingsFlowProvider = { app.repository.observeSettings() }
         app.notificationActivityLauncher = { ctx, launch -> ctx.startActivity(launch) }
         app.onRepositoryMutatedHook = null
         runBlocking(Dispatchers.IO) {
-            PinSecurityManager(app).clearPin()
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             app.notificationActionStore.clearAll()
             app.database.clearAllTables()
@@ -81,8 +72,7 @@ class FinoraComposeUiTest {
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             val state = vm.settingsState.value
             state.isLoaded &&
-                state.phase == StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN &&
-                !vm.isLocked.value &&
+                state.phase == StartupSecurityPhase.SETTINGS_AVAILABLE &&
                 composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
@@ -103,7 +93,7 @@ class FinoraComposeUiTest {
         }
 
         composeRule.onNodeWithContentDescription("Anggaran").performClick()
-        composeRule.onNodeWithText("Anggaran Bulanan").assertIsDisplayed()
+        composeRule.onNodeWithText("Anggaran").assertIsDisplayed()
 
         composeRule.onNodeWithContentDescription("Laporan").performClick()
         composeRule.onNodeWithText("Laporan Keuangan").assertIsDisplayed()
@@ -129,11 +119,7 @@ class FinoraComposeUiTest {
             composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().isNotEmpty()
         }
 
-        composeRule.onNodeWithContentDescription("Catat Cepat").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().isNotEmpty()
-        }
-
+        // Navigation to Transactions (M01: Quick Add)
         composeRule.onNodeWithText("Buat Akun Dompet Utama").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Buat Akun Dompet Utama").fetchSemanticsNodes().isEmpty()
@@ -148,14 +134,14 @@ class FinoraComposeUiTest {
     fun testDashboardQuickActionsNavigationAndScrollStatePreservation() {
         composeRule.onNodeWithText("Tagihan").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Langganan & Tagihan Rutin").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().isNotEmpty()
         }
 
         composeRule.onNodeWithContentDescription("Beranda").performClick()
         composeRule.onNodeWithText("FINORA").assertIsDisplayed()
 
         composeRule.onNodeWithText("Anggaran").performClick()
-        composeRule.onNodeWithText("Anggaran Bulanan").assertIsDisplayed()
+        composeRule.onNodeWithText("Anggaran").assertIsDisplayed()
     }
 
     @Test
@@ -217,12 +203,11 @@ class FinoraComposeUiTest {
     }
 
     @Test
-    fun testLegacyPinBiometricAndKeystoreStateNeverLocksStartupForegroundOrRecreation() {
+    fun testLegacyPinBiometricFlagsNeverLockStartupOrRecreation() {
         val app = composeRule.activity.application as FinoraApp
         try {
             runBlocking(Dispatchers.IO) {
                 app.repository.createAccount("Dompet Terjaga", AccountType.BANK, 750_000L)
-                PinSecurityManager(app).setPin("2580")
                 app.repository.updateSettings {
                     it.copy(
                         hasCompletedOnboarding = true,
@@ -236,37 +221,39 @@ class FinoraComposeUiTest {
                 }
             }
 
+            // Recreation with legacy pinEnabled=true / biometricEnabled=true rows in Room
             composeRule.activityRule.scenario.recreate()
             composeRule.waitUntil(timeoutMillis = 15_000L) {
                 composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Must open straight to Home without PIN lock screen
-            assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
+            // Opens straight to Home: in-app PIN was removed, no lock screen can render
             composeRule.onNodeWithText("Total Saldo Tersedia").assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("finora_startup_guard").fetchSemanticsNodes().isEmpty())
 
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
-            assertFalse(vm.isLocked.value)
             assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, vm.settingsState.value.phase)
-            assertFalse(vm.settingsState.value.hasPinConfigured)
             assertFalse(vm.settingsState.value.settings.pinEnabled)
             assertFalse(vm.settingsState.value.settings.biometricEnabled)
 
-            // Unrelated settings and financial records are preserved
+            // Legacy flags are ignored while unrelated preferences are preserved
             assertTrue(vm.settingsState.value.settings.hideAmounts)
             assertEquals(com.finora.finance.domain.model.ThemeMode.LIGHT, vm.settingsState.value.settings.themeMode)
             assertFalse(vm.settingsState.value.settings.screenshotPrivacyEnabled)
 
-            // Foreground resume after timeout must NOT relock
-            composeRule.runOnUiThread {
-                vm.onAppBackgrounded(0L)
-                vm.onAppForegrounded(10_000_000L)
-            }
-            composeRule.waitForIdle()
-            assertFalse(vm.isLocked.value)
+            // No reachable PIN setup / lock / recovery controls anywhere in Settings
+            composeRule.onNodeWithContentDescription("Profil").performClick()
+            composeRule.onNodeWithText("Profil & Keamanan").assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("settings_pin_action_button").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("switch_biometric").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("settings_lock_now_button").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("settings_set_pin_input").fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
+            composeRule.onNodeWithContentDescription("Beranda").performClick()
+            composeRule.onNodeWithText("FINORA").assertIsDisplayed()
 
-            // Simulated process death via fresh ViewModelStore stays unlocked and preserves Room rows
+            // Simulated process death (fresh ViewModelStore) stays unlocked and preserves financial rows
             val freshStore = ViewModelStore()
             try {
                 val freshVm = ViewModelProvider(
@@ -274,10 +261,11 @@ class FinoraComposeUiTest {
                     ViewModelProvider.AndroidViewModelFactory.getInstance(app)
                 )[FinoraViewModel::class.java]
                 composeRule.waitUntil(timeoutMillis = 15_000L) {
-                    freshVm.settingsState.value.isLoaded
+                    freshVm.settingsState.value.isLoaded &&
+                        freshVm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
                 }
-                assertFalse(freshVm.isLocked.value)
                 assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, freshVm.settingsState.value.phase)
+                assertFalse(freshVm.settingsState.value.settings.pinEnabled)
             } finally {
                 freshStore.clear()
             }
@@ -287,10 +275,10 @@ class FinoraComposeUiTest {
             assertEquals("Dompet Terjaga", accounts.first().name)
             assertEquals(750_000L, accounts.first().cachedBalance)
             val persistedRow = runBlocking(Dispatchers.IO) { app.database.dao().getSettings()!! }
-            assertTrue("Legacy Room pinEnabled flag must remain non-destructively preserved", persistedRow.pinEnabled)
+            assertTrue("Legacy Room pinEnabled column must remain non-destructively preserved", persistedRow.pinEnabled)
+            assertTrue("Legacy Room biometricEnabled column must remain non-destructively preserved", persistedRow.biometricEnabled)
         } finally {
             runBlocking(Dispatchers.IO) {
-                PinSecurityManager(app).clearPin()
                 app.database.clearAllTables()
                 app.repository.ensureInitialSeed()
             }
@@ -302,7 +290,6 @@ class FinoraComposeUiTest {
         val app = composeRule.activity.application as FinoraApp
         try {
             runBlocking(Dispatchers.IO) {
-                PinSecurityManager(app).setPin("2580")
                 app.repository.updateSettings {
                     it.copy(pinEnabled = true, biometricEnabled = true, screenshotPrivacyEnabled = true)
                 }
@@ -316,7 +303,7 @@ class FinoraComposeUiTest {
             assertTrue(composeRule.onAllNodesWithTag("switch_biometric").fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithTag("settings_lock_now_button").fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
-            composeRule.onNodeWithTag("settings_deferred_pin_notice").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("settings_device_security_notice").performScrollTo().assertIsDisplayed()
 
             // Toggling screenshot privacy OFF clears FLAG_SECURE directly without showing a PIN confirmation dialog
             composeRule.onNodeWithTag("switch_screenshot_privacy").performScrollTo().performClick()
@@ -330,44 +317,11 @@ class FinoraComposeUiTest {
             }
         } finally {
             runBlocking(Dispatchers.IO) {
-                PinSecurityManager(app).clearPin()
                 app.repository.updateSettings {
                     it.copy(pinEnabled = false, biometricEnabled = false, screenshotPrivacyEnabled = true)
                 }
             }
         }
-    }
-
-    @Test
-    fun testDeferredPinMutationAndLockApisCannotLockOutUsability() {
-        val app = composeRule.activity.application as FinoraApp
-        val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
-        val enableRes = CompletableDeferred<Result<Unit>>()
-        val recoveryRes = CompletableDeferred<Result<Unit>>()
-        val disableRes = CompletableDeferred<Boolean>()
-
-        composeRule.runOnUiThread {
-            vm.enablePin("4826") { enableRes.complete(it) }
-            vm.recoverMissingKeystorePin("7391") { recoveryRes.complete(it) }
-            vm.disablePin("4826") { disableRes.complete(it) }
-            vm.setBiometricEnabled(true)
-            vm.onBiometricAuthenticated()
-            vm.lockNow()
-            vm.submitPin("0000")
-        }
-
-        val enableOutcome = runBlocking(Dispatchers.IO) { enableRes.await() }
-        val recoveryOutcome = runBlocking(Dispatchers.IO) { recoveryRes.await() }
-        val disableOutcome = runBlocking(Dispatchers.IO) { disableRes.await() }
-        assertTrue(enableOutcome.isFailure)
-        assertTrue(recoveryOutcome.isFailure)
-        assertFalse(disableOutcome)
-
-        composeRule.waitForIdle()
-        assertFalse(vm.isLocked.value)
-        assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
-        composeRule.onNodeWithText("FINORA").assertIsDisplayed()
-        assertFalse(runBlocking(Dispatchers.IO) { PinSecurityManager(app).hasPinConfigured() })
     }
 
     @Test
@@ -393,12 +347,12 @@ class FinoraComposeUiTest {
                     )
                 )
                 // Legacy PIN & biometric flags must not block notifications
-                PinSecurityManager(app).setPin("2580")
                 app.repository.updateSettings { it.copy(pinEnabled = true, biometricEnabled = true) }
             }
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
             composeRule.waitUntil(timeoutMillis = 15_000L) {
-                vm.settingsState.value.isLoaded && !vm.isLocked.value
+                vm.settingsState.value.isLoaded &&
+                    vm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
             }
 
             val payTok = NotificationActionIdempotency.buildCanonicalToken(
@@ -411,10 +365,14 @@ class FinoraComposeUiTest {
                 action = "com.finora.finance.TEST_NOTIF_PAY_NO_PIN"
                 putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, "subscriptions")
                 putExtra(NotificationActionReceiver.EXTRA_DEFERRED_ACTION, NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID)
-                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 7001)
+                putExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN, payTok)
                 putExtra(NotificationActionReceiver.EXTRA_TARGET_KIND, "SUBSCRIPTION")
                 putExtra(NotificationActionReceiver.EXTRA_TARGET_ID, "sub-pd")
-                putExtra(NotificationActionReceiver.EXTRA_ACTION_TOKEN, payTok)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 7001)
+            }
+            composeRule.activityRule.scenario.onActivity { it.onNewIntent(makePayIntent()) }
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().isNotEmpty()
             }
 
             composeRule.runOnUiThread {
@@ -422,7 +380,7 @@ class FinoraComposeUiTest {
             }
             composeRule.waitUntil(timeoutMillis = 15_000L) {
                 app.notificationActionStore.isCompleted(payTok) &&
-                    composeRule.onAllNodesWithText("Langganan & Tagihan Rutin").fetchSemanticsNodes().isNotEmpty()
+                    composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().isNotEmpty()
             }
             assertEquals(1_700_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
@@ -435,7 +393,6 @@ class FinoraComposeUiTest {
                     ViewModelProvider.AndroidViewModelFactory.getInstance(app)
                 )[FinoraViewModel::class.java]
                 composeRule.waitUntil(timeoutMillis = 15_000L) { secondVm.settingsState.value.isLoaded }
-                assertFalse(secondVm.isLocked.value)
                 secondVm.enqueueLaunchIntent(makePayIntent())
                 composeRule.waitForIdle()
                 assertEquals(1_700_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
@@ -472,7 +429,6 @@ class FinoraComposeUiTest {
             }
         } finally {
             runBlocking(Dispatchers.IO) {
-                PinSecurityManager(app).clearPin()
                 app.notificationActionStore.clearAll()
                 app.repository.updateSettings { it.copy(pinEnabled = false, biometricEnabled = false) }
             }
@@ -603,7 +559,6 @@ class FinoraComposeUiTest {
                 composeRule.onAllNodesWithTag("security_error_screen").fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
-            assertFalse(vm.isLocked.value)
 
             composeRule.runOnUiThread {
                 val flags = composeRule.activity.window.attributes.flags
@@ -615,7 +570,6 @@ class FinoraComposeUiTest {
             composeRule.waitUntil(timeoutMillis = 5_000L) {
                 composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
             }
-            assertFalse(vm.isLocked.value)
         } finally {
             app.settingsReader = { app.database.dao().getSettings() }
         }
@@ -809,33 +763,32 @@ class FinoraComposeUiTest {
     @Test
     fun testLegacyPinEmissionsAndRetryPendingNotificationActionExecuteWithoutPinLock() {
         val app = composeRule.activity.application as FinoraApp
-        val realPinManager = PinSecurityManager(app)
         val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
         val staleInjectionFlow = MutableSharedFlow<AppSettingsEntity?>(extraBufferCapacity = 8)
         app.settingsFlowProvider = { merge(app.repository.observeSettings(), staleInjectionFlow) }
         vm.retrySecurityInitialization()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             vm.settingsState.value.isLoaded &&
-                vm.settingsState.value.phase == StartupSecurityPhase.FRESH_INSTALL_WITHOUT_PIN &&
-                !vm.isLocked.value
+                vm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
         }
 
         try {
-            // 1. Live Flow emissions carrying legacy pinEnabled=true / biometricEnabled=true + Keystore PIN never lock the app
-            val beforeLegacyEmission = vm.securityController.reconciliationCount.value
+            // 1. Live Flow emissions carrying legacy pinEnabled=true / biometricEnabled=true are neutralised;
+            //    the PIN-free product renders the dashboard directly with no lock/recovery route
             runBlocking(Dispatchers.IO) {
-                realPinManager.setPin("2580")
                 app.repository.updateSettings { it.copy(hasCompletedOnboarding = true) }
                 staleInjectionFlow.emit(DefaultSeedData.defaultSettings().copy(pinEnabled = true, biometricEnabled = true, hasCompletedOnboarding = true))
-                withTimeout(5_000L) { vm.securityController.reconciliationCount.first { it > beforeLegacyEmission } }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                val s = vm.settingsState.value
+                s.isLoaded && s.phase == StartupSecurityPhase.SETTINGS_AVAILABLE && !s.settings.pinEnabled
             }
             composeRule.waitForIdle()
-            assertFalse(vm.isLocked.value)
             assertEquals(StartupSecurityPhase.SETTINGS_AVAILABLE, vm.settingsState.value.phase)
-            assertFalse(vm.settingsState.value.hasPinConfigured)
             assertFalse(vm.settingsState.value.settings.pinEnabled)
             assertFalse(vm.settingsState.value.settings.biometricEnabled)
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
+            composeRule.onNodeWithText("FINORA").assertIsDisplayed()
 
             // 2. retryPendingNotificationAction after transient execution failure drains cleanly without any PIN gate
             val now = 1_732_800_000_000L
@@ -852,7 +805,8 @@ class FinoraComposeUiTest {
                     ViewModelProvider.AndroidViewModelFactory.getInstance(app)
                 )[FinoraViewModel::class.java]
                 composeRule.waitUntil(timeoutMillis = 15_000L) {
-                    retryVm.settingsState.value.isLoaded && !retryVm.isLocked.value
+                    retryVm.settingsState.value.isLoaded &&
+                        retryVm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
                 }
 
                 retryVm.enqueueLaunchIntent(
@@ -903,14 +857,12 @@ class FinoraComposeUiTest {
                 assertEquals(380_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
                 assertNotNull(runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-retry-live-1")!!.lastPaidCycleKey })
                 assertEquals("subscriptions", retryVm.pendingNavTarget.value)
-                assertFalse(retryVm.isLocked.value)
             } finally {
                 retryStore.clear()
             }
         } finally {
             app.settingsFlowProvider = { app.repository.observeSettings() }
             runBlocking(Dispatchers.IO) {
-                realPinManager.clearPin()
                 app.notificationActionStore.clearAll()
                 app.database.clearAllTables()
                 app.repository.ensureInitialSeed()

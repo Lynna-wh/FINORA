@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -1092,8 +1093,75 @@ class FinoraDatabaseTest {
         assertEquals(ListenableWorker.Result.success(), recWorker.doWork())
     }
 
+
+
+
+    @Test
+    fun testXlsxStrictRelationshipValidation() = runBlocking {
+        val workbookXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets>
+            </workbook>
+        """.trimIndent()
+
+        // 1. Missing rels file
+        val zipNoRels = createXlsxZip(mapOf("xl/workbook.xml" to workbookXml))
+        val ex1 = try { XlsxImporter.parseWorkbook(ByteArrayInputStream(zipNoRels)); null } catch (e: Exception) { e }
+        assertNotNull(ex1)
+        assertTrue(ex1!!.message!!.contains("relasi workbook XLSX tidak ditemukan"))
+
+        // 2. External target
+        val relsExternal = """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="http://evil.com" TargetMode="External"/>
+            </Relationships>
+        """.trimIndent()
+        val zipExternal = createXlsxZip(mapOf("xl/workbook.xml" to workbookXml, "xl/_rels/workbook.xml.rels" to relsExternal))
+        val ex2 = try { XlsxImporter.parseWorkbook(ByteArrayInputStream(zipExternal)); null } catch (e: Exception) { e }
+        assertNotNull(ex2)
+        assertTrue(ex2!!.message!!.contains("Target lembar kerja eksternal tidak diizinkan"))
+
+        // 3. Path Traversal
+        val relsTraversal = """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="../outside.xml"/>
+            </Relationships>
+        """.trimIndent()
+        val zipTraversal = createXlsxZip(mapOf("xl/workbook.xml" to workbookXml, "xl/_rels/workbook.xml.rels" to relsTraversal))
+        val ex3 = try { XlsxImporter.parseWorkbook(ByteArrayInputStream(zipTraversal)); null } catch (e: Exception) { e }
+        assertNotNull(ex3)
+        assertTrue(ex3!!.message!!.contains("Path traversal terdeteksi"))
+
+        // 4. Missing ZIP entry
+        val relsMissingEntry = """
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/missing.xml"/>
+            </Relationships>
+        """.trimIndent()
+        val zipMissingEntry = createXlsxZip(mapOf("xl/workbook.xml" to workbookXml, "xl/_rels/workbook.xml.rels" to relsMissingEntry))
+        val ex4 = try { XlsxImporter.parseWorkbook(ByteArrayInputStream(zipMissingEntry)); null } catch (e: Exception) { e }
+        assertNotNull(ex4)
+        assertTrue(ex4!!.message!!.contains("Berkas lembar kerja tidak ditemukan"))
+    }
+
+
+
+    private fun createXlsxZip(entries: Map<String, String>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            entries.forEach { (path, content) ->
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray())
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
     @Test
     fun testXlsxResourceBoundsAndBackupEntityCompletenessWithAttachmentsAndDemoFilter() = runBlocking {
+
         val now = 1_732_800_000_000L
         // 1. Invalid ZIP, excessive ZIP entries, malformed XML rejected cleanly
         val badZip = ByteArrayInputStream("not-a-zip".toByteArray())

@@ -19,7 +19,6 @@ import com.finora.finance.notification.NotificationSnapshotStorage
 import com.finora.finance.notification.SharedPreferencesNotificationStorage
 import com.finora.finance.notification.StoredNotificationStatus
 import com.finora.finance.notification.executeNotificationAction
-import com.finora.finance.security.PinSecurityManager
 import com.finora.finance.widget.buildWidgetSnapshotData
 import com.finora.finance.worker.RecurringAndReminderWorker
 import kotlinx.coroutines.runBlocking
@@ -28,7 +27,6 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.security.GeneralSecurityException
 import java.time.ZonedDateTime
 
 @RunWith(AndroidJUnit4::class)
@@ -130,7 +128,7 @@ class FinoraWidgetAndNotificationTest {
         assertEquals(350_000L, snap.budgetSpent)
         assertEquals(3, snap.upcomingBills.size)
 
-        // With in-app PIN deferred, legacy pinEnabled=true must NOT force widget masking
+        // App PIN removed: legacy pinEnabled=true must NOT force widget masking
         db.dao().saveSettings(AppSettingsEntity(hideAmounts = false, pinEnabled = true, biometricEnabled = true))
         val legacyPinSnap = buildWidgetSnapshotData(db.dao(), nowMillis = now)
         assertFalse(legacyPinSnap.maskAmounts)
@@ -143,7 +141,7 @@ class FinoraWidgetAndNotificationTest {
     }
 
     @Test
-    fun testNotificationChannelActionExecutionIdempotencyPinDeferredAndSnooze() = runBlocking {
+    fun testNotificationChannelActionExecutionIdempotencyIgnoresLegacyPinAndSnooze() = runBlocking {
         RecurringAndReminderWorker.ensureNotificationChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -156,11 +154,10 @@ class FinoraWidgetAndNotificationTest {
             SubscriptionBillEntity("sub-n1", "Wifi", SubscriptionKind.UTILITY, 350_000L, SubscriptionCycle.MONTHLY, accountId = acc.id, nextDueMillis = now, createdAt = now, updatedAt = now)
         )
 
-        // With in-app PIN deferred, legacy pinEnabled=true flag must NOT cause PIN lockout deferral;
+        // App PIN removed: legacy pinEnabled=true is ignored by the executor;
         // snooze shifts due date by +24h immediately
         val snoozedWithLegacyPin = executeNotificationAction(
             repo = repo,
-            pinEnabled = true,
             action = NotificationActionReceiver.ACTION_SNOOZE_REMINDER,
             targetKind = "SUBSCRIPTION",
             targetId = sub.id
@@ -168,10 +165,9 @@ class FinoraWidgetAndNotificationTest {
         assertEquals(NotificationActionOutcome.EXECUTED_SNOOZED, snoozedWithLegacyPin)
         assertEquals(now + 24L * 3600L * 1000L, db.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
 
-        // Mark-paid executes once even if caller passes legacy pinEnabled=true, then blocks duplicate cycle posting
+        // Mark-paid executes once for the subscription cycle, then blocks duplicate cycle posting
         val paid = executeNotificationAction(
             repo = repo,
-            pinEnabled = true,
             action = NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID,
             targetKind = "SUBSCRIPTION",
             targetId = sub.id
@@ -182,7 +178,6 @@ class FinoraWidgetAndNotificationTest {
         db.dao().upsertSubscription(db.dao().getSubscriptionById(sub.id)!!.copy(nextDueMillis = now + 24L * 3600L * 1000L, lastPaidCycleKey = null))
         val dup = executeNotificationAction(
             repo = repo,
-            pinEnabled = false,
             action = NotificationActionReceiver.ACTION_MARK_SUBSCRIPTION_PAID,
             targetKind = "SUBSCRIPTION",
             targetId = sub.id
@@ -192,7 +187,6 @@ class FinoraWidgetAndNotificationTest {
 
         val recordPayment = executeNotificationAction(
             repo = repo,
-            pinEnabled = false,
             action = NotificationActionReceiver.ACTION_RECORD_PAYMENT,
             targetKind = "DEBT",
             targetId = "d-1"
@@ -201,14 +195,13 @@ class FinoraWidgetAndNotificationTest {
     }
 
     @Test
-    fun testReceiverIgnoresLegacyPinAndKeystoreDefersOnlyOnMissingSettingsAndLaunchesRecordPayment() = runBlocking {
+    fun testReceiverIgnoresLegacyPinDefersOnlyOnMissingSettingsAndLaunchesRecordPayment() = runBlocking {
         val app = context.applicationContext as FinoraApp
         val receiver = NotificationActionReceiver()
         val capturedIntents = mutableListOf<Intent>()
         val now = 1_732_800_000_000L
 
         try {
-            PinSecurityManager(app).clearPin()
             app.notificationActionStore.clearAll()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
@@ -229,8 +222,7 @@ class FinoraWidgetAndNotificationTest {
                 )
             )
 
-            // 1. Legacy DB pinEnabled=true + biometricEnabled=true + Keystore PIN -> MUST NOT lock out; executes immediately
-            PinSecurityManager(app).setPin("2580")
+            // 1. Legacy DB pinEnabled=true + biometricEnabled=true -> MUST NOT defer or lock out; executes immediately
             app.repository.updateSettings { it.copy(pinEnabled = true, biometricEnabled = true) }
             receiver.handleBroadcastIntent(
                 app,
@@ -245,8 +237,7 @@ class FinoraWidgetAndNotificationTest {
             assertEquals(1_750_000L, app.database.dao().getAccountById(acc.id)!!.cachedBalance)
             assertNotNull(app.database.dao().getSubscriptionById(sub.id)!!.lastPaidCycleKey)
 
-            // 2. Keystore throw or leftover Keystore PIN -> MUST NOT defer SNOOZE_REMINDER when PIN is deferred
-            app.pinConfiguredChecker = { throw GeneralSecurityException("Keystore locked") }
+            // 2. Legacy pinEnabled=false (no PIN implementation exists) -> SNOOZE_REMINDER executes immediately
             app.repository.updateSettings { it.copy(pinEnabled = false) }
             val dueBeforeSnooze = app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis
             receiver.handleBroadcastIntent(
@@ -262,8 +253,6 @@ class FinoraWidgetAndNotificationTest {
             assertEquals(dueBeforeSnooze + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
 
             // 3. Settings null in DB -> fail-closed DB readiness still defers without mutating financial state or "_PIN" action
-            PinSecurityManager(app).clearPin()
-            app.pinConfiguredChecker = { ctx -> PinSecurityManager(ctx).hasPinConfigured() }
             app.settingsReader = { null }
             receiver.handleBroadcastIntent(
                 app,
@@ -275,6 +264,7 @@ class FinoraWidgetAndNotificationTest {
                 }
             )
             assertEquals(1, capturedIntents.size)
+            assertTrue(capturedIntents.last().action.orEmpty().endsWith("_PENDING"))
             assertFalse(capturedIntents.last().action.orEmpty().endsWith("_PIN"))
             assertEquals(dueBeforeSnooze + 24L * 3600L * 1000L, app.database.dao().getSubscriptionById(sub.id)!!.nextDueMillis)
 
@@ -295,9 +285,7 @@ class FinoraWidgetAndNotificationTest {
             assertEquals(1_750_000L, app.database.dao().getAccountById(acc.id)!!.cachedBalance)
         } finally {
             app.settingsReader = { app.database.dao().getSettings() }
-            app.pinConfiguredChecker = { ctx -> PinSecurityManager(ctx).hasPinConfigured() }
             app.notificationActivityLauncher = { ctx, launch -> ctx.startActivity(launch) }
-            PinSecurityManager(app).clearPin()
             app.notificationActionStore.clearAll()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
@@ -311,11 +299,9 @@ class FinoraWidgetAndNotificationTest {
         val now = 1_732_800_000_000L
 
         try {
-            PinSecurityManager(app).clearPin()
             app.notificationActionStore.clearAll()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
-            app.pinConfiguredChecker = { false }
             app.settingsReader = { AppSettingsEntity(pinEnabled = false) }
 
             val acc = app.repository.createAccount("Dompet Tipis", AccountType.CASH, 50_000L, allowOverdraft = false)
@@ -378,9 +364,7 @@ class FinoraWidgetAndNotificationTest {
             assertEquals(150_000L, app.database.dao().getAccountById(acc.id)!!.cachedBalance)
         } finally {
             app.settingsReader = { app.database.dao().getSettings() }
-            app.pinConfiguredChecker = { ctx -> PinSecurityManager(ctx).hasPinConfigured() }
             app.notificationActivityLauncher = { ctx, launch -> ctx.startActivity(launch) }
-            PinSecurityManager(app).clearPin()
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             app.notificationActionStore.clearAll()
             app.database.clearAllTables()
@@ -410,7 +394,6 @@ class FinoraWidgetAndNotificationTest {
         }
 
         try {
-            PinSecurityManager(app).clearPin()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
             app.notificationActionStore.setStorageForTest(failingStorage)
@@ -444,8 +427,7 @@ class FinoraWidgetAndNotificationTest {
             assertTrue(capturedIntents.isEmpty())
             assertEquals("COMMIT_FAILED", app.notificationActionStore.lastPersistenceError.value?.code)
 
-            // 2. Unlocked path: commit() failure MUST NOT mutate Room financial state
-            PinSecurityManager(app).clearPin()
+            // 2. Immediate execution path: commit() failure MUST NOT mutate Room financial state
             app.repository.updateSettings { it.copy(pinEnabled = false) }
             receiver.handleBroadcastIntent(
                 app,
@@ -461,11 +443,9 @@ class FinoraWidgetAndNotificationTest {
             assertEquals("COMMIT_FAILED", app.notificationActionStore.lastPersistenceError.value?.code)
         } finally {
             app.settingsReader = { app.database.dao().getSettings() }
-            app.pinConfiguredChecker = { ctx -> PinSecurityManager(ctx).hasPinConfigured() }
             app.notificationActivityLauncher = { ctx, launch -> ctx.startActivity(launch) }
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             app.notificationActionStore.clearAll()
-            PinSecurityManager(app).clearPin()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
         }
@@ -525,7 +505,6 @@ class FinoraWidgetAndNotificationTest {
         }
 
         try {
-            PinSecurityManager(app).clearPin()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
             app.notificationActionStore.setStorageForTest(testStorage)
@@ -566,7 +545,6 @@ class FinoraWidgetAndNotificationTest {
         } finally {
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             app.notificationActionStore.clearAll()
-            PinSecurityManager(app).clearPin()
             app.database.clearAllTables()
             app.repository.ensureInitialSeed()
         }
