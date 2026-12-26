@@ -1534,7 +1534,6 @@ class MainActivity : FragmentActivity() {
 
     public override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         viewModelRef?.enqueueLaunchIntent(intent)
     }
 
@@ -1827,6 +1826,7 @@ fun FinoraRoot(
                         hideAmounts = hideAmounts,
                         quickTxType = pendingQuickTxType,
                         onClearQuickTxType = vm::clearQuickTxType,
+                        onCreatePrimaryAccount = { vm.createSampleAccount("Dompet Utama", 0L) },
                         onRecordTransaction = { tx, done -> vm.recordTransactionAction(tx, done) },
                         onRecordRefund = { parentId, amount, accountId, notes, done ->
                             vm.recordRefundAction(parentId, amount, accountId, notes, done)
