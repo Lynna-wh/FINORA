@@ -640,6 +640,9 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
                             if (currentHead == null) {
                                 val nextHead = selectNextPendingActionLocked(excludeTokens = emptySet()) ?: persisted
                                 _pendingNotificationAction.value = nextHead.toPendingNotificationAction()
+                                if (isValidTopLevelRoute(nextHead.navTarget)) {
+                                    _pendingNavTarget.value = nextHead.navTarget
+                                }
                             }
                         }
                     }
@@ -1654,15 +1657,54 @@ fun FinoraRoot(
             )
         }
     ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = FinoraRoutes.HOME,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .consumeWindowInsets(padding)
                 .imePadding()
         ) {
+            pendingNotificationAction?.takeIf { it.lastError != null }?.let { failedNotif ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = FinoraTheme.colors.error.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("pending_notification_retry_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Aksi notifikasi tertunda gagal: ${failedNotif.lastError}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = vm::retryPendingNotificationAction,
+                                modifier = Modifier.testTag("notif_retry_action_button")
+                            ) {
+                                Text("Coba Lagi")
+                            }
+                            TextButton(
+                                onClick = vm::dismissPendingNotificationAction,
+                                modifier = Modifier.testTag("notif_dismiss_action_button")
+                            ) {
+                                Text("Tutup")
+                            }
+                        }
+                    }
+                }
+            }
+            NavHost(
+                navController = navController,
+                startDestination = FinoraRoutes.HOME,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f)
+            ) {
             composable(FinoraRoutes.HOME) {
                 LazyColumn(
                     state = homeListState,
@@ -1707,39 +1749,6 @@ fun FinoraRoot(
                                         modifier = Modifier.testTag("notif_persistence_error_dismiss_button")
                                     ) {
                                         Text("Tutup")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    pendingNotificationAction?.takeIf { it.lastError != null }?.let { failedNotif ->
-                        item(key = "home_pending_notif_retry") {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = FinoraTheme.colors.error.copy(alpha = 0.14f),
-                                modifier = Modifier.testTag("pending_notification_retry_banner")
-                            ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Aksi notifikasi tertunda gagal: ${failedNotif.lastError}",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = vm::retryPendingNotificationAction,
-                                            modifier = Modifier.testTag("notif_retry_action_button")
-                                        ) {
-                                            Text("Coba Lagi")
-                                        }
-                                        TextButton(
-                                            onClick = vm::dismissPendingNotificationAction,
-                                            modifier = Modifier.testTag("notif_dismiss_action_button")
-                                        ) {
-                                            Text("Tutup")
-                                        }
                                     }
                                 }
                             }
