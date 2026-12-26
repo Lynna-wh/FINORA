@@ -33,6 +33,7 @@ fun TransactionsScreen(
     hideAmounts: Boolean,
     quickTxType: String?,
     onClearQuickTxType: () -> Unit,
+    onCreatePrimaryAccount: () -> Unit,
     onRecordTransaction: (TransactionEntity, (Result<TransactionEntity>) -> Unit) -> Unit,
     onRecordRefund: (String, Long, String, String, (Result<TransactionEntity>) -> Unit) -> Unit,
     onDeleteTransaction: (String) -> Unit,
@@ -94,11 +95,21 @@ fun TransactionsScreen(
                     )
                 }
                 if (visible.isEmpty()) {
-                    FinoraEmptyState(
-                        title = "Belum ada transaksi",
-                        description = "Tambahkan transaksi pemasukan, pengeluaran, atau transfer.",
-                        icon = Icons.Rounded.ReceiptLong
-                    )
+                    if (accounts.isEmpty()) {
+                        FinoraEmptyState(
+                            title = "Belum ada akun",
+                            description = "Buat dompet utama terlebih dahulu sebelum mencatat transaksi.",
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            actionLabel = "Buat Akun Dompet Utama",
+                            onAction = onCreatePrimaryAccount
+                        )
+                    } else {
+                        FinoraEmptyState(
+                            title = "Belum ada transaksi",
+                            description = "Tambahkan transaksi pemasukan, pengeluaran, atau transfer.",
+                            icon = Icons.Rounded.ReceiptLong
+                        )
+                    }
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
