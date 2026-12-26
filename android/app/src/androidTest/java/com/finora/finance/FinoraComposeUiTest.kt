@@ -677,6 +677,9 @@ class FinoraComposeUiTest {
                     )
                 )
             }
+            val transactionCountBeforeRecovery = runBlocking(Dispatchers.IO) {
+                app.database.dao().getAllTransactions().size
+            }
 
             app.notificationActionStore.setStorageForTest(testStorage)
 
@@ -701,7 +704,7 @@ class FinoraComposeUiTest {
             assertEquals(2_000_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
             assertNull(runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-corrupt-ui-done")!!.lastPaidCycleKey })
             assertEquals(now, runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-corrupt-ui-pending")!!.nextDueMillis })
-            assertTrue(runBlocking(Dispatchers.IO) { app.database.dao().getAllTransactions().isEmpty() })
+            assertEquals(transactionCountBeforeRecovery, runBlocking(Dispatchers.IO) { app.database.dao().getAllTransactions().size })
 
             // Dismissing the banner via the actual Home "Tutup" button -> FinoraViewModel.clearNotificationPersistenceError()
             // clears UI error ONLY; quarantined backup remains byte-for-byte intact.
@@ -749,7 +752,7 @@ class FinoraComposeUiTest {
             // No unintended financial mutation occurred across restore, dismiss, or recovery retry.
             assertEquals(2_000_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
             assertNull(runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-corrupt-ui-done")!!.lastPaidCycleKey })
-            assertTrue(runBlocking(Dispatchers.IO) { app.database.dao().getAllTransactions().isEmpty() })
+            assertEquals(transactionCountBeforeRecovery, runBlocking(Dispatchers.IO) { app.database.dao().getAllTransactions().size })
         } finally {
             app.notificationActionStore.setStorageForTest(SharedPreferencesNotificationStorage(app))
             runBlocking(Dispatchers.IO) {
