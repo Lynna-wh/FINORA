@@ -400,7 +400,9 @@ jobs:
         shell: bash
         run: |
           test -f repeat-results.txt || { echo "::warning::no repeat results"; exit 0; }
-          echo "::notice::REPEAT single_pass=$(grep -c '^SINGLE .* PASS' repeat-results.txt) single_fail=$(grep -c '^SINGLE .* FAIL' repeat-results.txt)"
-          grep -E '^(SINGLE .* FAIL|CLASS)' repeat-results.txt | head -12 | sed 's/^/::notice::REPEAT /'
-          test -f repeat-details.txt && head -c 1800 repeat-details.txt | tr '\n' '|' | sed 's/^/::notice::REPEATDETAIL /'
+          echo "::notice::REPEAT single_pass=$(grep -c '^SINGLE .* PASS' repeat-results.txt) single_fail=$(grep -c '^SINGLE .* FAIL' repeat-results.txt) class_ok=$(grep -c '^CLASS .* OK' repeat-results.txt) class_fail=$(grep -c '^CLASS .*Failures' repeat-results.txt)"
+          if [ -f repeat-details.txt ]; then
+            grep -E 'reset timeout|AssertionError|Error in' repeat-details.txt | sort | uniq -c | head -c 1500 | tr '\n' '|' | sed 's/^/::notice::REPEATDETAIL /'
+            echo
+          fi
           exit 0
