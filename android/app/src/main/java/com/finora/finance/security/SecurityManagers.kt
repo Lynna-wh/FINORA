@@ -65,7 +65,7 @@ object BackupCryptoManager {
 
     fun validateAndDecrypt(rawEnvelopeJson: String, passphrase: String?): Result<String> = runCatching {
         val env = json.decodeFromString<BackupEnvelope>(rawEnvelopeJson)
-        require(env.format == "FINORA_BACKUP" && env.schemaVersion in 1..3) {
+        require(env.format == "FINORA_BACKUP" && env.schemaVersion in 1..4) {
             "Format atau versi cadangan tidak didukung."
         }
         val plain = if (env.encrypted) {

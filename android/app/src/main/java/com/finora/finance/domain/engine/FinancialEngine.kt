@@ -44,7 +44,7 @@ object FinancialEngine {
         return BigInteger.valueOf(numerator)
             .multiply(BigInteger.valueOf(10_000L))
             .divide(BigInteger.valueOf(denominator))
-            .longValueExact()
+            .toLongExactCompat()
     }
 
     internal fun safeScaledDivide(value: Long, multiplier: Long, divisor: Long): Long {
@@ -52,7 +52,7 @@ object FinancialEngine {
         return BigInteger.valueOf(value)
             .multiply(BigInteger.valueOf(multiplier))
             .divide(BigInteger.valueOf(divisor))
-            .longValueExact()
+            .toLongExactCompat()
     }
 
     fun buildLedgerEntries(tx: TransactionEntity): List<LedgerEntryEntity> {
@@ -519,4 +519,10 @@ object FinancialEngine {
             issues = issues
         )
     }
+}
+
+/** API-26-safe replacement for BigInteger.longValueExact() (API 31+). */
+internal fun BigInteger.toLongExactCompat(): Long {
+    if (bitLength() > 63) throw ArithmeticException("BigInteger out of long range")
+    return toLong()
 }

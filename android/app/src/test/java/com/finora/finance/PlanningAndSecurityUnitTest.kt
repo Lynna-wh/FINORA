@@ -112,7 +112,7 @@ class PlanningAndSecurityUnitTest {
     fun verifyBackupCryptoManagerV3EncryptedAndV2Compatibility() {
         val payload = """{"accounts":[{"id":"acc-1","name":"BCA"}],"transactions":[]}"""
         val encryptedEnvelope = BackupCryptoManager.createEnvelope(payload, "RahasiaFinora#2026")
-        assertTrue(encryptedEnvelope.contains("\"schemaVersion\":3"))
+        assertTrue(encryptedEnvelope.contains("\"schemaVersion\":4"))
         val decrypted = BackupCryptoManager.validateAndDecrypt(encryptedEnvelope, "RahasiaFinora#2026")
         assertTrue(decrypted.isSuccess)
         assertEquals(payload, decrypted.getOrThrow())

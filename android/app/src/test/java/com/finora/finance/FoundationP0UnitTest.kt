@@ -86,7 +86,7 @@ class FoundationP0UnitTest {
         assertTrue(settings.screenshotPrivacyEnabled)
         assertTrue(settings.notificationsEnabled)
         assertEquals(60, settings.autoLockTimeoutSec)
-        assertEquals(3, settings.schemaVersion)
+        assertEquals(4, settings.schemaVersion)
 
         val now = 1_732_800_000_000L
         val ef = DefaultSeedData.defaultEmergencyFundConfig(now)

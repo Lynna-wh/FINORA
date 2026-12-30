@@ -42,7 +42,7 @@ object InterestRateParser {
             return Result.Invalid("Bunga tahunan maksimum 100%.")
         }
         val bps = try {
-            bpsDecimal.setScale(0, RoundingMode.UNNECESSARY).longValueExact()
+            bpsDecimal.setScale(0, RoundingMode.UNNECESSARY).toBigIntegerExact().toLongExactCompat()
         } catch (e: ArithmeticException) {
             return Result.Invalid("Format bunga tidak valid.")
         }
