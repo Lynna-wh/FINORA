@@ -66,7 +66,27 @@ jobs:
 
       - name: Build Debug APK (assembleDebug)
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        shell: bash
+        run: ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Surface Gradle/Kotlin errors as annotations
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os,re
+          log=open(os.path.join(os.environ["RUNNER_TEMP"],"build.log"),errors="replace").read().splitlines()
+          errs=[l for l in log if l.startswith("e: ") or "error:" in l.lower() and "warning" not in l.lower()]
+          wrong=[]
+          for i,l in enumerate(log):
+              if l.startswith("* What went wrong"):
+                  wrong=log[i+1:i+5]
+          n=0
+          for l in errs[:8]:
+              m=re.match(r"e: (?:file://)?(.*?):(\d+):(\d+)\s*(.*)",l)
+              if m: print(f"::error file={m.group(1).split('/android/',1)[-1]},line={m.group(2)}::{m.group(4)[:400]}")
+              else: print("::error::"+l[:400])
+          print("::error::WHAT WENT WRONG: "+" | ".join(wrong)[:600])
+          PY
 
       - name: Run JVM Unit Tests (testDebugUnitTest)
         working-directory: android
