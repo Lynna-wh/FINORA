@@ -92,6 +92,24 @@ jobs:
         working-directory: android
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Surface JVM test failures as annotations
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          tot=fail=skip=0; shown=0
+          for f in glob.glob("android/app/build/test-results/testDebugUnitTest/*.xml"):
+              r=ET.parse(f).getroot()
+              tot+=int(r.get("tests",0)); fail+=int(r.get("failures",0))+int(r.get("errors",0)); skip+=int(r.get("skipped",0))
+              for tc in r.iter("testcase"):
+                  for k in ("failure","error"):
+                      e=tc.find(k)
+                      if e is not None and shown<9:
+                          shown+=1
+                          print("::error::TEST FAIL "+tc.get("classname","")+"."+tc.get("name","")+" :: "+(e.get("message") or "")[:300].replace("\n"," "))
+          print(f"::notice::JVM TESTS total={tot} failed={fail} skipped={skip}")
+          PY
+
       - name: Android Lint (lintDebug)
         if: always()
         working-directory: android
