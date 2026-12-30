@@ -2178,6 +2178,7 @@ fun FinoraRoot(
             }
         }
     }
+    }
 }
 
 @Composable
