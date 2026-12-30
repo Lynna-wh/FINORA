@@ -567,6 +567,9 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val notificationEnqueueDispatcher = Dispatchers.IO.limitedParallelism(1)
+
     fun enqueueLaunchIntent(intent: Intent?) {
         if (intent == null) return
         val navTarget = intent.getStringExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET)
@@ -612,7 +615,9 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
                 notificationId = notifId
             )
 
-        viewModelScope.launch(Dispatchers.IO) {
+        // Serial dispatcher: coroutines start (and take the mutex) in call order, so intents delivered
+        // in order are enqueued in order. Plain Dispatchers.IO may start them in any order.
+        viewModelScope.launch(notificationEnqueueDispatcher) {
             var shouldClearExtras = false
             notificationExecutionMutex.withLock {
                 val alreadyCompleted = synchronized(consumedNotificationTokens) {

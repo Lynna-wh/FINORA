@@ -540,7 +540,7 @@ class FinoraComposeUiTest {
                     app.notificationActionStore.isCompleted(tokSecond)
             }
             assertEquals(250_000L, runBlocking(Dispatchers.IO) { app.database.dao().getAccountById(accId)!!.cachedBalance })
-            assertEquals(now + 24L * 3600L * 1000L, runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-ok-second")!!.nextDueMillis })
+            assertEquals(now + 24L * 3600L * 1000L, runBlocking(Dispatchers.IO) { app.database.dao().getSubscriptionById("sub-ok-second")!!.snoozedUntilMillis })
         } finally {
             runBlocking(Dispatchers.IO) {
                 app.notificationActionStore.clearAll()
