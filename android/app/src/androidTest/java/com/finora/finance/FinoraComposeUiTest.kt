@@ -69,11 +69,22 @@ class FinoraComposeUiTest {
             app.repository.ensureInitialSeed()
         }
         val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            val state = vm.settingsState.value
-            state.isLoaded &&
-                state.phase == StartupSecurityPhase.SETTINGS_AVAILABLE &&
-                composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
+        try {
+            composeRule.waitUntil(timeoutMillis = 15_000L) {
+                val state = vm.settingsState.value
+                state.isLoaded &&
+                    state.phase == StartupSecurityPhase.SETTINGS_AVAILABLE &&
+                    composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            // Diagnostics only (does not relax the wait): record which precondition was not met.
+            val st = vm.settingsState.value
+            val finoraNodes = composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().size
+            val seeded = runBlocking(Dispatchers.IO) { app.database.dao().getSettings() != null }
+            throw AssertionError(
+                "reset timeout: isLoaded=${st.isLoaded} phase=${st.phase} finoraNodes=$finoraNodes settingsRowPresent=$seeded err=${st.errorMessage}",
+                e
+            )
         }
         composeRule.waitForIdle()
     }

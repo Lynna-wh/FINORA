@@ -307,7 +307,7 @@ jobs:
                   for k in list(tc):
                       if k.tag in ('failure','error'):
                           fail+=1
-                          m=(k.get('message') or k.text or '')[:500].replace('\n',' | ')
+                          m=(k.get('message') or k.text or '')[:700].replace('\n',' | ')
                           print(f"::error::ANDROIDTEST FAIL {tc.get('classname')}.{tc.get('name')} :: {m}")
           print(f"::notice::ANDROIDTEST total={tot} failed={fail}")
           try:
@@ -401,6 +401,6 @@ jobs:
         run: |
           test -f repeat-results.txt || { echo "::warning::no repeat results"; exit 0; }
           echo "::notice::REPEAT single_pass=$(grep -c '^SINGLE .* PASS' repeat-results.txt) single_fail=$(grep -c '^SINGLE .* FAIL' repeat-results.txt)"
-          grep -E '^(SINGLE .* FAIL|CLASS)' repeat-results.txt | head -8 | sed 's/^/::notice::REPEAT /'
+          grep -E '^(SINGLE .* FAIL|CLASS)' repeat-results.txt | head -12 | sed 's/^/::notice::REPEAT /'
           test -f repeat-details.txt && head -c 1800 repeat-details.txt | tr '\n' '|' | sed 's/^/::notice::REPEATDETAIL /'
           exit 0

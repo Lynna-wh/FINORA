@@ -11,7 +11,7 @@ while [ $i -le 40 ]; do
   i=$((i+1))
 done
 i=1
-while [ $i -le 3 ]; do
+while [ $i -le 10 ]; do
   adb shell am instrument -w -e class com.finora.finance.FinoraComposeUiTest $R > /tmp/c.txt 2>&1
   echo "CLASS $i $(grep -E '^OK \(|^Tests run' /tmp/c.txt | tr '\n' ' ') $(grep -c 'ComposeTimeoutException' /tmp/c.txt) timeouts" >> "$GITHUB_WORKSPACE/repeat-results.txt"
   grep -B2 -A6 'ComposeTimeoutException' /tmp/c.txt | head -30 >> "$GITHUB_WORKSPACE/repeat-details.txt"

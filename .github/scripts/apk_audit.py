@@ -35,8 +35,8 @@ for n in dex:
     s, t, m = parse_dex(z.read(n)); strs |= set(s); types |= set(t); methods |= set(m)
 lines.append(f"dex_files={dex} strings={len(strs)} types={len(types)} methods={len(methods)}")
 
-def hits(pool, pat, limit=25):
-    r = re.compile(pat, re.I); h = sorted(x for x in pool if r.search(x))
+def hits(pool, pat, limit=60):
+    r = re.compile(pat, re.I); h = sorted(x for x in pool if r.search(x) and not x.startswith('$') and 'PinKt' not in x)
     return len(h), h[:limit]
 
 app_types = {t for t in types if t.startswith('Lcom/finora/')}
@@ -44,10 +44,10 @@ app_methods = {m for m in methods if m.startswith('Lcom/finora/')}
 lines.append(f"app_types={len(app_types)} app_methods={len(app_methods)}")
 
 sections = [
- ("PIN class/method names in com.finora (active implementation would appear here)", app_types | app_methods, r'pin(?!g)|passcode|applock|lockscreen'),
+ ("PIN class/method names in com.finora (active implementation would appear here)", app_types | app_methods, r'(?<![a-z])pin(?![a-z])|pinenabled|pinhash|passcode|applock|lockscreen'),
  ("Biometric in com.finora types/methods", app_types | app_methods, r'biometric'),
  ("Biometric / PIN library classes anywhere", types, r'androidx/biometric|BiometricPrompt|KeyguardManager'),
- ("PIN-related strings (user-visible or keys)", strs, r'\bpin\b|kode pin|masukkan pin|app pin|pin_'),
+ ("PIN-related strings (user-visible or keys)", strs, r'(?<![a-z])pin(?![a-z])|kode pin|masukkan pin|app pin|pin_|pinhash'),
  ("FLAG_SECURE usage (setFlags/addFlags/clearFlags on Window)", methods, r'Landroid/view/Window;\.(setFlags|addFlags|clearFlags)'),
  ("Backup crypto: AES/GCM/PBKDF2/SHA-256 strings", strs, r'^(AES/GCM/NoPadding|PBKDF2WithHmacSHA256|SHA-256|AES)$'),
  ("Backup crypto classes in com.finora", app_types, r'BackupCrypto'),
@@ -71,9 +71,9 @@ try:
     for l in tree.splitlines():
         m = re.search(r'E: (activity|receiver|service|provider)', l)
         if m: cur = [m.group(1), None, None]; comp.append(cur)
-        m = re.search(r'A: android:name\(0x01010003\)="([^"]+)"', l)
+        m = re.search(r'name\(0x01010003\)="([^"]+)"', l)
         if m and cur and cur[1] is None: cur[1] = m.group(1)
-        m = re.search(r'A: android:exported\(0x01010010\)=(\S+)', l)
+        m = re.search(r'exported\(0x01010010\)=(\S+)', l)
         if m and cur: cur[2] = m.group(1)
     lines.append("\n## Components (type, name, exported)")
     lines += [f"  {c[0]} {c[1]} exported={c[2]}" for c in comp]
