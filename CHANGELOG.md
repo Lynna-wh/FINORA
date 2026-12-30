@@ -1,5 +1,15 @@
 # Changelog FINORA
 
+## [Unreleased] - 2026-12-30 (branch verify/anchor-void-snooze)
+
+### Ditambahkan / Diubah
+- **Room v4**: `anchorDay` (transaksi berulang & langganan), `snoozedUntilMillis`; `MIGRATION_3_4`; `4.json` dari kompiler Room.
+- **Snooze** hanya menggeser `snoozedUntilMillis`; tanggal jatuh tempo asli, kunci siklus, dan anchor tidak berubah.
+- **VOID** menggantikan hapus fisik untuk transaksi berdampak pembukuan, termasuk pembalikan/pemulihan atomik untuk utang, target tabungan, dan pembayaran tagihan; UI "Pulihkan".
+- **Perbaikan**: validasi amplop cadangan menolak `schemaVersion` 4 (cadangan baru tidak dapat dipulihkan); `BigInteger.longValueExact` (API 31) diganti agar aman di minSdk 26; urutan antrean aksi notifikasi kini deterministik; `FinoraRoot` kehilangan satu `}` sehingga build main gagal.
+- CI: trigger `verify/**`, lint, anotasi hasil tes, artefak skema Room.
+
+
 ## [1.1.0] - 2026-11-29
 
 ### Ditambahkan & Diperluas (`M01–M23`)

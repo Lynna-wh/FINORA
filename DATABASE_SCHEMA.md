@@ -1,4 +1,4 @@
-# Skema Basis Data FINORA (Versi 3)
+# Skema Basis Data FINORA (Room versi 4; skema web v3)
 
 Baik Room/SQLite (`android/app/src/main/java/com/finora/finance/data/local/Entities.kt`) maupun IndexedDB (`src/data/database.ts`) menyimpan skema v3 yang memperluas skema v2 secara non-destruktif:
 
@@ -11,7 +11,7 @@ Baik Room/SQLite (`android/app/src/main/java/com/finora/finance/data/local/Entit
 5. **`budgets`** & **`budget_periods`**: Target anggaran bulanan/mingguan/kustom dengan indeks unik `(budgetId, periodKey)`.
 6. **`savings_goals`** & **`savings_contributions`**: Target tabungan (`isVirtualAllocation`) dan riwayat kontribusi/penarikan.
 7. **`debts`** & **`debt_payments`**: Utang (`BORROWED`) dan piutang (`LENT`), diperluas di v3 dengan **`annualInterestRateBps`**, **`minimumMonthlyPayment`**, dan **`payoffPriorityOrder`** untuk Debt Payoff Planner (M21).
-8. **`recurring_transactions`**, **`reminders`**, **`attachments`**, **`app_settings`** (`schemaVersion = 3`), **`backup_metadata`**, **`audit_logs`**.
+8. **`recurring_transactions`**, **`reminders`**, **`attachments`**, **`app_settings`** (`schemaVersion = 4` di Android, 3 di pratinjau web), **`backup_metadata`**, **`audit_logs`**.
 
 ## Tabel Baru v1.1 (Skema v3)
 
@@ -29,3 +29,21 @@ Baik Room/SQLite (`android/app/src/main/java/com/finora/finance/data/local/Entit
 - `FinoraDatabase.MIGRATION_2_3` menambahkan kolom transaksi & utang serta 6 tabel v1.1 di atas tanpa menghapus data pengguna yang sudah ada, lalu memperbarui `app_settings.schemaVersion = 3`.
 - Di pratinjau web, `FinoraRepository.migrateSnapshotIfNeeded()` secara otomatis menaikkan snapshot v2 ke `schemaVersion: 3` dengan nilai default aman bagi entitas baru.
 - `verifyDatabaseIntegrity()` menjalankan `PRAGMA integrity_check` di SQLite dan `runReconciliationAudit()` memeriksa keseimbangan Debit/Kredit serta kecocokan saldo akun.
+
+## Room v4 (Android) — anchor day, VOID, snooze
+
+- `recurring_transactions.anchorDay INTEGER NOT NULL DEFAULT 0` dan `subscriptions.anchorDay` (hari-dalam-bulan yang dimaksud, 1..31, Asia/Jakarta). `0` = belum diset → fallback deterministik `PlanningEngine.legacyAnchorDay` (hari `nextDue`; bila `nextDue` hari terakhir bulan dan hari `createdAt` lebih besar → hari `createdAt`). Anchor **tidak pernah** disimpulkan dari tanggal eksekusi terakhir.
+- `subscriptions.snoozedUntilMillis INTEGER` (nullable): waktu pengingat setelah ditunda. Snooze **tidak** mengubah `nextDueMillis` (identitas siklus), `anchorDay`, atau `lastPaidCycleKey`; pembayaran menghapus snooze.
+- `MIGRATION_3_4` menambah kolom, mengisi `anchorDay` (SQL = `RecurrenceMigrationSql`, identik dengan fallback Kotlin; diverifikasi pada 405 baris), lalu `app_settings.schemaVersion = 4`. Tidak ada tabel/baris yang dihapus.
+- Berkas skema hasil kompiler Room: `android/app/schemas/com.finora.finance.data.local.FinoraDatabase/4.json` (identityHash `c8aebffea45efed00000fb24e0480da8`, SHA-256 berkas `4bb448d8b97effbb5765cf134c3205422fde1ddda0a40753bc853f2ef43c4d70`), diambil verbatim dari build CI (bukan dibuat tangan).
+- Cadangan: DTO membawa `anchorDay` & `snoozedUntilMillis` (default aman); cadangan v1–v3 dipulihkan dengan fallback anchor di atas. Validasi amplop menerima `schemaVersion` 1..4.
+
+### Keterbatasan snooze legacy (v3)
+Pada v3, snooze menggeser `nextDueMillis` tanpa jejak. Riwayat itu tidak dapat direkonstruksi; migrasi memperlakukan nilai tersimpan sebagai tanggal jatuh tempo asli (`snoozedUntilMillis = NULL`). Dampak: tagihan yang sedang tertunda saat upgrade dapat tampil jatuh tempo +24 jam dan, bila bergeser melewati batas bulan, memakai kunci siklus bulan berikutnya. Snooze baru selalu benar. Diuji di `LinkedVoidTest.legacyShiftedSnoozeIsTreatedAsOriginalDueDateWithoutInventedHistory`.
+
+### VOID (keputusan 4.2)
+Transaksi yang memengaruhi pembukuan tidak dihapus fisik; status `VOIDED`, baris ledger ditandai `isReversed` dengan marker `void-<txId>` (refund turunan: `voidcascade-<parentId>`), dan semua mesin (saldo, anggaran, analitik, laporan, forecast, net worth) mengabaikannya. State tertaut dibalik atomik dalam transaksi Room yang sama (`VoidPolicy.Linked*`):
+- Utang/piutang: pokok/bunga terbayar dikurangi; `isSettled` dihitung ulang. Pencairan awal (`DEBT_BORROW`/`DEBT_LEND`) tidak dapat di-void.
+- Target tabungan: `currentAmount`/`isCompleted` disesuaikan; ditolak bila hasilnya negatif.
+- Tagihan: hanya siklus terakhir yang dibayar; jatuh tempo asli dipulihkan via `PlanningEngine.previousDueMillis` (invers eksak atau ditolak); `subscription_payments` baris transaksi itu dihapus agar siklus dapat dibayar ulang (posting key berakhiran `:rN`). Snooze yang dihapus oleh pembayaran tidak dipulihkan.
+- Unvoid hanya bila hasilnya konsisten (tidak melebihi pokok, siklus belum berpindah, dst.); tidak ada pembalikan ganda.

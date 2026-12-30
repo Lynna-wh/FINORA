@@ -49,3 +49,10 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 | :--- | :--- | :--- |
 | **M01–M21** | Implemented and verified (Vite build, `tsc --noEmit`, 19/19 Vitest) | Implemented (menunggu kompilasi Gradle & Android SDK lokal) |
 | **M22 & M23** | Simulator web interaktif berlabel eksplisit (terverifikasi TS & UI) | Kode Jetpack Glance A–E & `NotificationActionReceiver` tertulis; eksekusi OS/Launcher Android *Blocked by missing Android SDK/Emulator* |
+
+## Hasil verifikasi CI — branch `verify/anchor-void-snooze` (commit b2967dd, 2026-12-30)
+
+- `assembleDebug`: PASS · `lintDebug`: PASS · JVM unit test: 148/148 PASS · Instrumentation API 35 (emulator): 53/53 PASS (termasuk `testMigration3To4BackfillsAnchorAndPreservesRows` dan tiga tes VOID tertaut utang/tabungan/tagihan).
+- Run: https://github.com/Lynna-wh/FINORA/actions/runs/52724761074
+- Catatan: satu eksekusi sebelumnya menampilkan timeout Compose pada `testScreenshotPrivacySettingControlsWindowFlagSecure` (setup `resetAppDatabase`); lulus pada eksekusi berikutnya tanpa perubahan kode terkait. Dicatat sebagai flake emulator yang belum terbukti akar masalahnya.
+- APK hasil CI tersedia sebagai artefak GitHub, tetapi belum diperiksa isinya (unduhan artefak diblokir dari lingkungan kerja ini).
