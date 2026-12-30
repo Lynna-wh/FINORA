@@ -259,7 +259,33 @@ jobs:
           emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           working-directory: android
-          script: chmod +x ./gradlew && ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace
+          script: chmod +x ./gradlew && (./gradlew connectedDebugAndroidTest --no-daemon --stacktrace > /tmp/it.log 2>&1; echo $? > /tmp/it.rc; cp /tmp/it.log ${{ github.workspace }}/it.log; exit $(cat /tmp/it.rc))
+
+      - name: Annotate instrumentation results
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET, re
+          tot=fail=0
+          for f in glob.glob('android/app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True):
+              try: r=ET.parse(f).getroot()
+              except Exception: continue
+              for tc in r.iter('testcase'):
+                  tot+=1
+                  for k in list(tc):
+                      if k.tag in ('failure','error'):
+                          fail+=1
+                          m=(k.get('message') or k.text or '')[:500].replace('\n',' | ')
+                          print(f"::error::ANDROIDTEST FAIL {tc.get('classname')}.{tc.get('name')} :: {m}")
+          print(f"::notice::ANDROIDTEST total={tot} failed={fail}")
+          try:
+              n=0
+              for l in open('it.log', errors='ignore'):
+                  if re.search(r'(^e: |FAILED|error:|Exception|INSTALL_FAILED|No connected|What went wrong)', l) and n<15:
+                      print('::error::ITLOG '+l.strip()[:400]); n+=1
+          except FileNotFoundError: print('::warning::no it.log')
+          PY
 
       - name: Upload Instrumentation Test XML reports
         if: always()
