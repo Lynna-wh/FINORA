@@ -182,6 +182,28 @@ jobs:
           EOF
           cat "$BUNDLE_DIR/build-summary.txt"
 
+      - name: Static APK audit (DEX classes/methods/strings, manifest)
+        if: always()
+        shell: bash
+        run: |
+          python3 .github/scripts/apk_audit.py android/app/build/outputs/apk/debug/app-debug.apk apk-audit.txt || exit 0
+          grep -E '^(APK|git_sha|dex_files|app_types)' apk-audit.txt | sed 's/^/::notice::APKAUDIT /'
+
+      - name: Emit APK audit report as annotation chunks
+        if: always()
+        shell: bash
+        run: |
+          test -f apk-audit.txt || exit 0
+          gzip -9nc apk-audit.txt | base64 -w0 | fold -w 1500 | awk '{printf "::notice::AUDCHUNK %04d %s\n", NR, $0}'
+
+      - name: Upload APK audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finora-apk-audit
+          path: apk-audit.txt
+          if-no-files-found: ignore
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -304,3 +326,81 @@ jobs:
           path: android/app/build/outputs/androidTest-results/connected/
           retention-days: 14
           if-no-files-found: ignore
+
+  flag-secure-repeat:
+    name: FLAG_SECURE repeat-run investigation
+    if: ${{ github.event_name == 'push' }}
+    needs: build-and-unit-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure KVM or software emulation fallback
+        id: kvm_check
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null || true
+            sudo udevadm control --reload-rules || true
+            sudo udevadm trigger --name-match=kvm || true
+            sudo chmod 0666 /dev/kvm || true
+          fi
+
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "kvm_available=true" >> "$GITHUB_OUTPUT"
+            echo "KVM hardware acceleration enabled (/dev/kvm is readable and writable)."
+          else
+            echo "kvm_available=false" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+            echo "::warning::/dev/kvm is unavailable on this runner; falling back to software emulation (ANDROID_I_WANT_MY_TCG=yes, -accel off, -gpu swiftshader_indirect). Failure to boot will fail the job."
+          fi
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ""
+
+      - name: Install Android SDK Build Tools 35.0.0
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Run connectedDebugAndroidTest on API 35 Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: android
+          script: sh ${{ github.workspace }}/.github/scripts/repeat_flag_secure.sh
+
+      - name: Annotate repeat results
+        if: always()
+        shell: bash
+        run: |
+          test -f repeat-results.txt || { echo "::warning::no repeat results"; exit 0; }
+          echo "::notice::REPEAT single_pass=$(grep -c '^SINGLE .* PASS' repeat-results.txt) single_fail=$(grep -c '^SINGLE .* FAIL' repeat-results.txt)"
+          grep -E '^(SINGLE .* FAIL|CLASS)' repeat-results.txt | head -8 | sed 's/^/::notice::REPEAT /'
+          test -f repeat-details.txt && head -c 1800 repeat-details.txt | tr '\n' '|' | sed 's/^/::notice::REPEATDETAIL /'
+          exit 0
