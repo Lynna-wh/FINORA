@@ -195,10 +195,11 @@ class AnchorVoidSnoozeTest {
         assertNotNull(VoidPolicy.unvoidBlockReason(orphan.copy(status = TransactionStatus.VOIDED), w.txs.first { it.id == "e" }, 0L, false, true))
     }
 
-    @Test fun debtGoalAndSubscriptionLinkedTransactionsCannotBeVoidedDirectly() {
-        assertNotNull(VoidPolicy.voidBlockReason(tx("d", TransactionType.DEBT_REPAY_PRINCIPAL, 1L, debt = "debt1")))
-        assertNotNull(VoidPolicy.voidBlockReason(tx("g", TransactionType.EXPENSE, 1L).copy(savingsGoalId = "g1")))
-        assertNotNull(VoidPolicy.voidBlockReason(tx("s", TransactionType.EXPENSE, 1L).copy(subscriptionBillId = "s1")))
+    @Test fun linkedTransactionsAreReversibleNotBlockedButOriginationAndAlreadyVoidedAre() {
+        assertNull(VoidPolicy.voidBlockReason(tx("d", TransactionType.DEBT_REPAY_PRINCIPAL, 1L, debt = "debt1")))
+        assertNull(VoidPolicy.voidBlockReason(tx("g", TransactionType.EXPENSE, 1L).copy(savingsGoalId = "g1")))
+        assertNull(VoidPolicy.voidBlockReason(tx("s", TransactionType.EXPENSE, 1L).copy(subscriptionBillId = "s1")))
+        assertNotNull(VoidPolicy.voidBlockReason(tx("o", TransactionType.DEBT_BORROW, 1L, debt = "debt1")))
         assertNotNull(VoidPolicy.voidBlockReason(tx("v", TransactionType.EXPENSE, 1L).copy(status = TransactionStatus.VOIDED)))
     }
 

@@ -1449,6 +1449,51 @@ class FinoraRepository(
      * reversed with [VoidPolicy.voidMarker]; active child refunds are voided with [VoidPolicy.cascadeMarker]
      * so a voided parent never keeps an active refund. Overdraft protection applies to every touched account.
      */
+    /**
+     * Reverses (void) or restores (unvoid) the debt / savings goal / bill-cycle state linked to [tx], inside the
+     * caller's Room transaction. Any rejection throws, rolling back the whole void/unvoid (no partial state).
+     */
+    private suspend fun applyLinkedChange(tx: TransactionEntity, now: Long, reverse: Boolean) {
+        fun <T> unwrap(r: VoidPolicy.Linked<T>): T = when (r) {
+            is VoidPolicy.Linked.Ok -> r.value
+            is VoidPolicy.Linked.Rejected -> error(r.reason)
+        }
+        tx.debtId?.let { id ->
+            val debt = dao.getDebtById(id) ?: return@let
+            val updated = unwrap(if (reverse) VoidPolicy.debtAfterVoid(debt, tx, now) else VoidPolicy.debtAfterUnvoid(debt, tx, now))
+            if (updated != debt) dao.upsertDebt(updated)
+        }
+        tx.savingsGoalId?.let { id ->
+            val goal = dao.getSavingsGoalById(id) ?: return@let
+            val withdrawal = dao.getSavingsContributionByTransactionId(tx.id)?.kind == "WITHDRAWAL"
+            val updated = unwrap(
+                if (reverse) VoidPolicy.goalAfterVoid(goal, tx.amount, withdrawal, now)
+                else VoidPolicy.goalAfterUnvoid(goal, tx.amount, withdrawal, now)
+            )
+            dao.upsertSavingsGoal(updated)
+        }
+        tx.subscriptionBillId?.let { id ->
+            val sub = dao.getSubscriptionById(id) ?: return@let
+            val updated = unwrap(if (reverse) VoidPolicy.subscriptionAfterVoid(sub, tx, now) else VoidPolicy.subscriptionAfterUnvoid(sub, tx, now))
+            dao.upsertSubscription(updated)
+            if (reverse) {
+                dao.deleteSubscriptionPaymentByTransactionId(tx.id)
+            } else {
+                dao.insertSubscriptionPayment(
+                    SubscriptionPaymentEntity(
+                        id = "subp-${UUID.randomUUID().toString().take(8)}",
+                        subscriptionId = sub.id,
+                        cycleKey = requireNotNull(VoidPolicy.cycleKeyOf(tx)),
+                        amount = tx.amount,
+                        transactionId = tx.id,
+                        accountId = tx.accountId,
+                        paidAt = now
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun voidTransaction(txId: String, reason: String = "", allowUnlockReconciled: Boolean = false) {
         db.withTransaction {
             val existing = requireNotNull(dao.getTransactionById(txId)) { "Transaksi tidak ditemukan." }
@@ -1475,6 +1520,7 @@ class FinoraRepository(
                 dao.markLedgerEntriesReversed(refund.id, VoidPolicy.cascadeMarker(txId))
                 dao.updateTransaction(VoidPolicy.applyVoid(refund, now))
             }
+            applyLinkedChange(existing, now, reverse = true)
             dao.markLedgerEntriesReversed(txId, VoidPolicy.voidMarker(txId))
             dao.updateTransaction(VoidPolicy.applyVoid(existing, now))
 
@@ -1538,6 +1584,7 @@ class FinoraRepository(
             val preBalances = touched.associateWith { dao.computeAccountBalanceFromLedger(it) }
             val now = System.currentTimeMillis()
 
+            applyLinkedChange(existing, now, reverse = false)
             dao.restoreLedgerEntriesByMarker(marker)
             dao.updateTransaction(existing.copy(status = TransactionStatus.POSTED, updatedAt = now))
             dao.restoreLedgerEntriesByMarker(cascadeMarker)

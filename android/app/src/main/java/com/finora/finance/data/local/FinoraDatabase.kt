@@ -196,6 +196,9 @@ interface FinoraDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSavingsContribution(contribution: SavingsContributionEntity)
 
+    @Query("SELECT * FROM savings_contributions WHERE transactionId = :txId LIMIT 1")
+    suspend fun getSavingsContributionByTransactionId(txId: String): SavingsContributionEntity?
+
     @Query("SELECT * FROM debts")
     fun observeDebts(): Flow<List<DebtEntity>>
 
@@ -340,6 +343,12 @@ interface FinoraDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSubscriptionPayment(payment: SubscriptionPaymentEntity)
+
+    @Query("SELECT * FROM subscription_payments WHERE transactionId = :txId LIMIT 1")
+    suspend fun getSubscriptionPaymentByTransactionId(txId: String): SubscriptionPaymentEntity?
+
+    @Query("DELETE FROM subscription_payments WHERE transactionId = :txId")
+    suspend fun deleteSubscriptionPaymentByTransactionId(txId: String)
 
     @Query("SELECT * FROM calendar_custom_events ORDER BY dateMillis ASC")
     fun observeCalendarCustomEvents(): Flow<List<CalendarCustomEventEntity>>

@@ -91,6 +91,27 @@ object PlanningEngine {
     fun snoozeSubscription(sub: SubscriptionBillEntity, deltaMillis: Long, nowMillis: Long): SubscriptionBillEntity =
         sub.copy(snoozedUntilMillis = FinancialEngine.safeAdd(effectiveDueMillis(sub), deltaMillis), updatedAt = nowMillis)
 
+    /**
+     * Inverse of [computeNextDueMillis] for payment reversal: the due date that [computeNextDueMillis] maps to
+     * [currentDueMillis]. Returns null when no exact preimage exists (never guesses).
+     */
+    fun previousDueMillis(currentDueMillis: Long, cycle: SubscriptionCycle, customDays: Int?, anchorDay: Int?): Long? {
+        val zdt = Instant.ofEpochMilli(currentDueMillis).atZone(JAKARTA)
+        val anchor = anchorDay?.takeIf { it in 1..31 }
+        fun clamp(t: java.time.ZonedDateTime): Long {
+            if (anchor == null) return t.toInstant().toEpochMilli()
+            return t.withDayOfMonth(anchor.coerceIn(1, t.toLocalDate().lengthOfMonth())).toInstant().toEpochMilli()
+        }
+        val prev = when (cycle) {
+            SubscriptionCycle.WEEKLY -> zdt.minusWeeks(1).toInstant().toEpochMilli()
+            SubscriptionCycle.MONTHLY -> clamp(zdt.minusMonths(1))
+            SubscriptionCycle.QUARTERLY -> clamp(zdt.minusMonths(3))
+            SubscriptionCycle.YEARLY -> clamp(zdt.minusYears(1))
+            SubscriptionCycle.CUSTOM -> currentDueMillis - (customDays ?: 30).coerceAtLeast(1) * DAY_MS
+        }
+        return prev.takeIf { computeNextDueMillis(it, cycle, customDays, anchorDay) == currentDueMillis }
+    }
+
     /** Pure payment advance: next cycle from the ORIGINAL due date + anchor; clears any snooze. */
     fun advanceSubscriptionAfterPayment(sub: SubscriptionBillEntity, cycleKey: String, nowMillis: Long): SubscriptionBillEntity =
         sub.copy(

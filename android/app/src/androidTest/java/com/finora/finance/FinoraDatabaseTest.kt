@@ -1264,4 +1264,66 @@ class FinoraDatabaseTest {
         assertNotEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(refund.id)!!.status)
         assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
     }
+
+    @Test
+    fun testVoidDebtPaymentReversesPaidPrincipalAtomicallyAndUnvoidRestores() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)
+        val dp = repo.recordDebtPayment(debt.id, principalPayment = 200_000L, interestPayment = 10_000L, accountId = acc.id)
+        assertEquals(200_000L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+
+        repo.voidTransaction(dp.principalTransactionId!!, "uji")
+        assertEquals(0L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+        assertEquals(10_000L, db.dao().getDebtById(debt.id)!!.interestPaidOrReceived)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        assertTrue(runCatching { repo.voidTransaction(dp.principalTransactionId!!, "dua kali") }.isFailure) // no double reversal
+        assertEquals(0L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+
+        repo.unvoidTransaction(dp.principalTransactionId!!)
+        assertEquals(200_000L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
+
+    @Test
+    fun testVoidSavingsContributionReversesGoalAndRejectsWhenWithdrawnLater() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val goal = repo.saveSavingsGoal(com.finora.finance.data.local.SavingsGoalEntity("g-v", "Liburan", "Umum", 500_000L, 0L, createdAt = now, updatedAt = now))
+        val c1 = repo.contributeToSavingsGoal(goal.id, 300_000L, acc.id)
+        assertEquals(300_000L, db.dao().getSavingsGoalById(goal.id)!!.currentAmount)
+        repo.voidTransaction(c1.id)
+        assertEquals(0L, db.dao().getSavingsGoalById(goal.id)!!.currentAmount)
+        repo.unvoidTransaction(c1.id)
+        assertEquals(300_000L, db.dao().getSavingsGoalById(goal.id)!!.currentAmount)
+
+        repo.contributeToSavingsGoal(goal.id, 200_000L, acc.id, isWithdrawal = true)
+        // voiding the deposit now would make the goal negative -> rejected, nothing changed
+        assertTrue(runCatching { repo.voidTransaction(c1.id) }.isFailure)
+        assertEquals(100_000L, db.dao().getSavingsGoalById(goal.id)!!.currentAmount)
+        assertNotEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(c1.id)!!.status)
+    }
+
+    @Test
+    fun testVoidBillPaymentRestoresOriginalCycleAndAllowsRepayment() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val due = 1_800_000_000_000L
+        val sub = repo.createSubscriptionBill(
+            SubscriptionBillEntity("sub-v", "Musik", SubscriptionKind.SUBSCRIPTION, 50_000L, SubscriptionCycle.MONTHLY, accountId = acc.id,
+                nextDueMillis = due, createdAt = due, updatedAt = due)
+        )
+        val originalKey = com.finora.finance.domain.engine.PlanningEngine.computeSubscriptionCycleKey(due, SubscriptionCycle.MONTHLY)
+        val paid = repo.markSubscriptionPaid(subscriptionId = sub.id)
+        assertEquals(originalKey, db.dao().getSubscriptionById(sub.id)!!.lastPaidCycleKey)
+
+        repo.voidTransaction(paid.id)
+        val reverted = db.dao().getSubscriptionById(sub.id)!!
+        assertEquals(sub.nextDueMillis, reverted.nextDueMillis)
+        assertNull(reverted.lastPaidCycleKey)
+        assertEquals(1_000_000L, repo.computeAccountBalanceSql(acc.id))
+
+        val repaid = repo.markSubscriptionPaid(subscriptionId = sub.id) // same cycle can be paid again after void
+        assertEquals(originalKey, db.dao().getSubscriptionById(sub.id)!!.lastPaidCycleKey)
+        assertNotEquals(paid.id, repaid.id)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+    }
 }
