@@ -397,7 +397,7 @@ jobs:
 
       - name: Annotate repeat results
         if: always()
-        shell: bash
+        shell: bash {0}
         run: |
           test -f repeat-results.txt || { echo "::warning::no repeat results"; exit 0; }
           echo "::notice::REPEAT single_pass=$(grep -c '^SINGLE .* PASS' repeat-results.txt) single_fail=$(grep -c '^SINGLE .* FAIL' repeat-results.txt) class_ok=$(grep -c '^CLASS .* OK' repeat-results.txt) class_fail=$(grep -c '^CLASS .*Failures' repeat-results.txt)"
