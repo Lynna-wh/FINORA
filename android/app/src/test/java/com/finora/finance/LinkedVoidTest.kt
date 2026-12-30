@@ -138,4 +138,11 @@ class LinkedVoidTest {
         assertEquals(key, PlanningEngine.subscriptionCycleKey(s0))
         assertNull(PlanningEngine.advanceSubscriptionAfterPayment(snoozed, key, 2L).snoozedUntilMillis)
     }
+
+    @Test fun cycleKeyParsingSurvivesRepaymentSuffix() {
+        val s0 = sub(ms(2027, 1, 10))
+        assertEquals("2027-01", VoidPolicy.cycleKeyOf(payTx(s0, "2027-01")))
+        assertEquals("2027-01", VoidPolicy.cycleKeyOf(tx(TransactionType.EXPENSE, 1L).copy(subscriptionBillId = "s1", postingKey = "sub:s1:2027-01:r2")))
+        assertNull(VoidPolicy.cycleKeyOf(tx(TransactionType.EXPENSE, 1L)))
+    }
 }

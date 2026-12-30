@@ -95,6 +95,9 @@ interface FinoraDao {
     @Query("SELECT * FROM transactions WHERE postingKey = :postingKey AND status != 'REVERSED' AND status != 'VOIDED' LIMIT 1")
     suspend fun getActiveTransactionByPostingKey(postingKey: String): TransactionEntity?
 
+    @Query("SELECT COUNT(*) FROM transactions WHERE postingKey = :postingKey")
+    suspend fun countTransactionsByPostingKey(postingKey: String): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertTransaction(tx: TransactionEntity)
 

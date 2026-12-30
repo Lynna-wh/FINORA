@@ -119,9 +119,9 @@ object VoidPolicy {
         return Linked.Ok(goal.copy(currentAmount = next, isCompleted = next >= goal.targetAmount, updatedAt = now))
     }
 
-    /** Posting key convention: `sub:<subscriptionId>:<cycleKey>`. */
+    /** Posting key convention: `sub:<subscriptionId>:<cycleKey>[:rN]` (suffix when a voided cycle is paid again). */
     fun cycleKeyOf(tx: TransactionEntity): String? =
-        tx.subscriptionBillId?.let { id -> tx.postingKey.removePrefix("sub:$id:").takeIf { it != tx.postingKey && it.isNotBlank() } }
+        tx.subscriptionBillId?.let { id -> tx.postingKey.removePrefix("sub:$id:").takeIf { it != tx.postingKey }?.substringBefore(':')?.takeIf { it.isNotBlank() } }
 
     /**
      * Reverses a bill payment: only the most recent paid cycle can be reversed, and only when the previous due date

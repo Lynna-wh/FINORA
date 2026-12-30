@@ -1706,8 +1706,15 @@ class FinoraRepository(
             val sub = requireNotNull(dao.getSubscriptionById(subscriptionId)) { "Tagihan tidak ditemukan." }
             require(sub.isActive) { "Tagihan '${sub.name}' tidak aktif." }
             val cycleKey = PlanningEngine.computeSubscriptionCycleKey(sub.nextDueMillis, sub.cycle)
-            val postingKey = "sub:${sub.id}:$cycleKey"
-            if (sub.lastPaidCycleKey == cycleKey || dao.getActiveTransactionByPostingKey(postingKey) != null) {
+            val basePostingKey = "sub:${sub.id}:$cycleKey"
+            // A voided payment keeps its posting key (unique index); a re-payment of the same cycle gets a suffix.
+            var postingKey = basePostingKey
+            var attempt = 1
+            while (dao.countTransactionsByPostingKey(postingKey) > 0 && dao.getActiveTransactionByPostingKey(postingKey) == null) {
+                attempt++
+                postingKey = "$basePostingKey:r$attempt"
+            }
+            if (sub.lastPaidCycleKey == cycleKey || dao.getActiveTransactionByPostingKey(basePostingKey) != null) {
                 error("Tagihan '${sub.name}' siklus $cycleKey sudah lunas.")
             }
 
