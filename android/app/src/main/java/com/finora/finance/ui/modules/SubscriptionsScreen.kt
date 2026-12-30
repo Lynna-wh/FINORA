@@ -17,6 +17,7 @@ import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.AccountEntity
 import com.finora.finance.data.local.SubscriptionBillEntity
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.SubscriptionCycle
 import com.finora.finance.domain.model.SubscriptionKind
 import com.finora.finance.domain.model.SubscriptionSummary
@@ -171,7 +172,7 @@ private fun SubscriptionCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(sub.name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     Text(
-                        "${sub.kind.name} · ${sub.cycle.name} · jatuh tempo ${Formatters.formatDateId(sub.nextDueMillis)}",
+                        "${sub.kind.name} · ${sub.cycle.name} · jatuh tempo ${Formatters.formatDateId(sub.nextDueMillis)}${if (PlanningEngine.effectiveDueMillis(sub) > sub.nextDueMillis) " (ditunda ke ${Formatters.formatDateId(PlanningEngine.effectiveDueMillis(sub))})" else ""}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )

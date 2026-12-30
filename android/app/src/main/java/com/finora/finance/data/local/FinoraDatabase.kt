@@ -133,6 +133,18 @@ interface FinoraDao {
     @Query("DELETE FROM ledger_entries WHERE transactionId = :txId")
     suspend fun deleteLedgerEntriesForTransaction(txId: String)
 
+    @Query("SELECT COUNT(*) FROM ledger_entries WHERE transactionId = :txId")
+    suspend fun countLedgerEntriesForTransaction(txId: String): Int
+
+    @Query("SELECT COUNT(*) FROM ledger_entries WHERE reversedByTxId = :marker AND isReversed = 1")
+    suspend fun countLedgerEntriesByMarker(marker: String): Int
+
+    @Query("SELECT DISTINCT transactionId FROM ledger_entries WHERE reversedByTxId = :marker AND isReversed = 1")
+    suspend fun getTransactionIdsByLedgerMarker(marker: String): List<String>
+
+    @Query("UPDATE ledger_entries SET isReversed = 0, reversedByTxId = NULL WHERE reversedByTxId = :marker AND isReversed = 1")
+    suspend fun restoreLedgerEntriesByMarker(marker: String)
+
     @Query("SELECT * FROM budgets")
     fun observeBudgets(): Flow<List<BudgetEntity>>
 
@@ -503,7 +515,7 @@ interface FinoraDao {
         EmergencyFundConfigEntity::class,
         NetWorthSnapshotEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(FinoraTypeConverters::class)
@@ -660,6 +672,23 @@ abstract class FinoraDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_net_worth_snapshots_periodKey` ON `net_worth_snapshots` (`periodKey`)")
                 db.execSQL("UPDATE `app_settings` SET `schemaVersion` = 3")
+            }
+        }
+
+        /**
+         * v3 -> v4: persistent recurrence anchor day + explicit snooze (cycle identity stays in nextDueMillis).
+         * Legacy backfill (deterministic, see PlanningEngine.legacyAnchorDay): anchor = Asia/Jakarta day-of-month of
+         * the next run/due date; if that date is the LAST day of its month (possibly already clamped) and the record's
+         * createdAt day is larger, createdAt's day is used. All arithmetic is integer SQL; no data is dropped.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `recurring_transactions` ADD COLUMN `anchorDay` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `subscriptions` ADD COLUMN `anchorDay` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `subscriptions` ADD COLUMN `snoozedUntilMillis` INTEGER")
+                db.execSQL(RecurrenceMigrationSql.anchorBackfillSql("recurring_transactions", "nextRunMillis"))
+                db.execSQL(RecurrenceMigrationSql.anchorBackfillSql("subscriptions", "nextDueMillis"))
+                db.execSQL("UPDATE `app_settings` SET `schemaVersion` = 4")
             }
         }
     }

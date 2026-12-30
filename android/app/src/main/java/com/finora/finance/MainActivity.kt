@@ -81,7 +81,7 @@ class FinoraApp : Application() {
 
     val database: FinoraDatabase by lazy {
         Room.databaseBuilder(this, FinoraDatabase::class.java, "finora.db")
-            .addMigrations(FinoraDatabase.MIGRATION_1_2, FinoraDatabase.MIGRATION_2_3)
+            .addMigrations(FinoraDatabase.MIGRATION_1_2, FinoraDatabase.MIGRATION_2_3, FinoraDatabase.MIGRATION_3_4)
             .addCallback(FinoraDatabase.seedCallback())
             .build()
     }
@@ -1081,9 +1081,18 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun unvoidTransactionAction(txId: String, onDone: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mutationExecutor.execute("Pulihkan Transaksi", "Transaksi dipulihkan.") {
+                repo.unvoidTransaction(txId)
+            }
+            withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
     fun deleteTransactionAction(txId: String, allowUnlockReconciled: Boolean = false, onDone: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            val res = mutationExecutor.execute("Hapus Transaksi", "Transaksi dihapus.") {
+            val res = mutationExecutor.execute("Batalkan (Void) Transaksi", "Transaksi dibatalkan (void).") {
                 repo.deleteTransaction(txId, allowUnlockReconciled)
             }
             withContext(Dispatchers.Main) { onDone(res) }
@@ -1841,6 +1850,7 @@ fun FinoraRoot(
                             vm.recordRefundAction(parentId, amount, accountId, notes, done)
                         },
                         onDeleteTransaction = { vm.deleteTransactionAction(it) },
+                        onUnvoidTransaction = { vm.unvoidTransactionAction(it) },
                         onDismissOperation = vm::clearOperationState
                     )
                 }

@@ -97,8 +97,12 @@ class FinoraDatabaseTest {
         assertEquals(4_750_000L, db.dao().getAllAccounts().first().cachedBalance)
         assertTrue(db.verifyDatabaseIntegrity())
 
+        // Decision 4.2: delete of an accounting-affecting transaction == VOID (record + audit kept, ledger reversed).
         repo.deleteTransaction("tx-100")
-        assertTrue(db.dao().getAllLedgerEntries().none { it.transactionId == "tx-100" })
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById("tx-100")!!.status)
+        assertTrue(db.dao().getAllLedgerEntries().filter { it.transactionId == "tx-100" }.all { it.isReversed })
+        assertEquals(5_000_000L, db.dao().getAllAccounts().first().cachedBalance)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
     }
 
     @Test
@@ -437,10 +441,10 @@ class FinoraDatabaseTest {
 
         repo.deleteTransaction(exp.id)
 
-        assertNull(db.dao().getTransactionById(exp.id))
-        assertNull(db.dao().getTransactionById(r1.id))
-        assertNull(db.dao().getTransactionById(r2.id))
-        assertTrue(db.dao().getAllTransactions().none { it.type == TransactionType.REFUND })
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(exp.id)!!.status)
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(r1.id)!!.status)
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(r2.id)!!.status)
+        assertTrue(db.dao().getAllTransactions().filter { it.type == TransactionType.REFUND }.all { it.status == TransactionStatus.VOIDED })
 
         val allEntries = db.dao().getAllLedgerEntries()
         val expectedMandiri = FinancialEngine.computeAccountBalance(acc.id, allEntries)
@@ -1205,5 +1209,59 @@ class FinoraDatabaseTest {
         assertEquals(1, db.dao().getAllAttachments().size)
         assertEquals(0, db.dao().getAllBudgetPeriods().size)
         assertTrue(db.dao().getAllAuditLogs().any { it.action == "BACKUP_RESTORE" })
+    }
+
+    // --- Room v3 -> v4 (decision 4.1/4.3) and VOID/unvoid (decision 4.2): require an Android device/emulator ---
+
+    @Test
+    fun testMigration3To4BackfillsAnchorAndPreservesRows() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "mig34-${System.nanoTime()}.db"
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(ctx).name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(3) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL("CREATE TABLE `recurring_transactions` (`id` TEXT NOT NULL, `nextRunMillis` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `amount` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE `subscriptions` (`id` TEXT NOT NULL, `nextDueMillis` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `amount` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("CREATE TABLE `app_settings` (`id` TEXT NOT NULL, `schemaVersion` INTEGER NOT NULL, PRIMARY KEY(`id`))")
+                        db.execSQL("INSERT INTO `app_settings` VALUES ('singleton', 3)")
+                        // legacy v3 rows (arbitrary epoch values); exact fallback rule is verified in AnchorVoidSnoozeTest + sqlite harness
+                        db.execSQL("INSERT INTO `recurring_transactions` VALUES ('r1', 1804050000000, 1801630800000, 1000)")
+                        db.execSQL("INSERT INTO `subscriptions` VALUES ('s1', 1804050000000, 1801630800000, 2000)")
+                    }
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                }).build()
+        )
+        val d = helper.writableDatabase
+        FinoraDatabase.MIGRATION_3_4.migrate(d)
+        d.query("SELECT `anchorDay`, `amount` FROM `recurring_transactions` WHERE `id` = 'r1'").use {
+            assertTrue(it.moveToFirst()); assertTrue(it.getInt(0) in 1..31); assertEquals(1000L, it.getLong(1))
+        }
+        d.query("SELECT `anchorDay`, `snoozedUntilMillis`, `amount` FROM `subscriptions` WHERE `id` = 's1'").use {
+            assertTrue(it.moveToFirst()); assertTrue(it.getInt(0) in 1..31); assertTrue(it.isNull(1)); assertEquals(2000L, it.getLong(2))
+        }
+        d.query("SELECT `schemaVersion` FROM `app_settings`").use { assertTrue(it.moveToFirst()); assertEquals(4, it.getInt(0)) }
+        helper.close(); ctx.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun testVoidThenUnvoidRestoresBalanceAndRefundsAndRejectsRefundOnVoidedParent() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val now = System.currentTimeMillis()
+        val exp = TransactionEntity("tx-v1", TransactionType.EXPENSE, TransactionStatus.POSTED, 300_000L, accountId = acc.id, description = "Belanja", dateMillis = now, postingKey = "pk-v1", createdAt = now, updatedAt = now)
+        repo.recordTransaction(exp)
+        val refund = repo.recordRefund(parentTransactionId = exp.id, amount = 100_000L, accountId = acc.id)
+        assertEquals(800_000L, repo.computeAccountBalanceSql(acc.id))
+
+        repo.voidTransaction(exp.id, "uji")
+        assertEquals(1_000_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(refund.id)!!.status)
+        assertTrue(runCatching { repo.recordRefund(parentTransactionId = exp.id, amount = 10_000L, accountId = acc.id) }.isFailure)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+
+        repo.unvoidTransaction(exp.id)
+        assertEquals(800_000L, repo.computeAccountBalanceSql(acc.id))
+        assertNotEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(refund.id)!!.status)
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
     }
 }

@@ -26,7 +26,7 @@ object DefaultSeedData {
         scheduledBackupEnabled = false,
         scheduledBackupTreeUri = null,
         demoDataActive = false,
-        schemaVersion = 3
+        schemaVersion = 4
     )
 
     fun defaultEmergencyFundConfig(nowMillis: Long = System.currentTimeMillis()): EmergencyFundConfigEntity =

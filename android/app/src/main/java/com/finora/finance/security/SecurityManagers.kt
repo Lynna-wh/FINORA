@@ -15,7 +15,7 @@ import javax.crypto.spec.SecretKeySpec
 @Serializable
 data class BackupEnvelope(
     val format: String = "FINORA_BACKUP",
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val appVersion: String = "1.1.0",
     val exportedAt: Long,
     val currency: String = "IDR",

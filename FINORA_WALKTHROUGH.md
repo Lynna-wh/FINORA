@@ -2014,12 +2014,12 @@ Diperbaiki pada `android/app/src/main/java/com/finora/finance/MainActivity.kt` (
 - **Identitas & Konfigurasi Gradle:** `namespace = "com.finora.finance"`, `applicationId = "com.finora.finance"`, `minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`, `versionCode = 2`, `versionName = "1.1.0"`, Java/Kotlin target `17`, AGP `8.7.2`, Kotlin `2.0.21`, KSP `2.0.21-1.0.27`, Compose BOM `2024.11.00`, Room `2.6.1`, Glance `1.1.1`.
 - **Gradle Wrapper:** Gradle `8.9` (`gradle-wrapper.jar` SHA-256: `498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17`).
 - **JDK & OS Lokal:** `JAVA_HOME = C:\Program Files\BellSoft\LibericaJDK-21\`, OpenJDK `21.0.3` (BellSoft `21.0.3+12-LTS`), Windows 11 `10.0` `amd64`.
-- **Android SDK Lokal (`C:\Users\riski\AppData\Local\Android\Sdk`, ditautkan via `android/local.properties` yang di-gitignore):**
+- **Android SDK Lokal (`C:\Users\<pengguna>\AppData\Local\Android\Sdk`, ditautkan via `android/local.properties` yang di-gitignore):**
   - `platforms;android-34` (rev 3) & `platforms;android-35` (rev 2)
   - `build-tools;34.0.0` *(catatan: `build-tools;35.0.0` tidak terpasang lokal, namun `aapt2` pada `34.0.0` tersedia dan build `assembleDebug` berhasil)*
   - `platform-tools` `37.0.3` (`adb.exe`), `cmdline-tools;latest`
   - **Emulator / Perangkat:** Tidak ada AVD lokal (`.android/avd` kosong) dan `adb devices -l` mengembalikan 0 perangkat terpasang.
-- **Konflik Dokumentasi Dicatat (Non-Destruktif):** Pack dokumentasi baru berada terpisah di `C:\Users\riski\Downloads\FINORA_Hermes_Documentation_Pack\`; dokumentasi lama + prototipe web (`src/`, `tests/`) di root repo dipertahankan utuh sesuai kontrol perubahan.
+- **Konflik Dokumentasi Dicatat (Non-Destruktif):** Pack dokumentasi baru berada terpisah di `C:\Users\<pengguna>\Downloads\FINORA_Hermes_Documentation_Pack\`; dokumentasi lama + prototipe web (`src/`, `tests/`) di root repo dipertahankan utuh sesuai kontrol perubahan.
 
 ### 2. Verifikasi Fondasi Design System (Earthy Luxury Finance)
 
@@ -2276,3 +2276,21 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 **APK final:** 22,938,106 bytes · SHA-256 `0b70c71b2a42d975bf190bb233c063c42c2a3bf96849551fdb2b98fafde6db8d` · `com.finora.finance` v2/1.1.0 · minSdk 26 / targetSdk 35.
 
 **Status:** `STAGE 3 READY FOR FINAL INDEPENDENT APPROVAL — DEVICE RUNTIME VERIFICATION PENDING`. Tidak ada commit, push, tag, release, atau sinkronisasi.
+
+---
+
+## STAGE 4 (CLOUD SESSION, 2026-12-28) — SYNC, TARGETED FIXES, AUDIT (ANDROID BUILD BLOCKED)
+
+> **Baseline:** `origin/main` = `ff2dc4d88567ea69e8ebee0b52b2abe803c5803d` (clone baru; pohon kerja bersih sebelum perubahan). Lingkungan: Linux cloud, JDK 21, **tanpa Android SDK dan jaringan ke Gradle/Maven/Google diblokir** → `assembleDebug`, `testDebugUnitTest` (Gradle), `compileDebugAndroidTestKotlin`, lint, instrumentation, APK: **BLOCKED / NOT RUN**. Tidak ada commit/push/PR/rilis.
+
+**Catatan sinkronisasi:** sesi cloud sebelumnya bekerja di `1b9de1b` (usang). Patch lokal usang itu (RecurrenceEngine/ImportSafety) **tidak diterapkan ulang** karena `origin/main` sudah memuat perbaikan setara/lebih lengkap (XLSX bounded ZIP, rels, backup nyata, penjadwalan WorkManager, PIN dihapus). Patch disimpan di luar pohon sumber sebagai arsip.
+
+**Perubahan kode (kecil, terarah):**
+1. `PlanningEngine.computeCashFlowForecast` (M19) dan `buildFinancialCalendarEvents` (M17): transaksi berulang kini diproyeksikan untuk **setiap kemunculan** dalam horizon (sebelumnya hanya `nextRunMillis` pertama). Menambah helper bersama `recurringAnchorDay` dan `recurringOccurrencesBetween` (melewati periode yang sudah dieksekusi via `lastRunPeriodKey`; transfer tetap dikecualikan). ID kalender kini `cal-rec-<id>-<yyyy-MM-dd>`.
+2. `FinoraRepository` eksekutor berulang memakai `recurringAnchorDay` (perilaku tidak berubah; satu sumber kebenaran).
+3. Tes baru `RecurrenceForecastBoundaryTest` (6 tes): jangkar 31 Jan→28 Feb→31 Mar, tahun kabisat, batas hari Jakarta, proyeksi semua kemunculan, tanpa duplikasi, ID kalender unik.
+4. Dokumen: `SECURITY.md` §1 dan `TESTING.md` diberi label PIN dihapus; judul langkah onboarding prototipe web tidak lagi menyebut PIN.
+
+**Bukti:** harness JVM murni (kompiler Kotlin 2.0.21 + stub anotasi Room, JUnit 4.13.2) terhadap sumber `ff2dc4d` + perubahan di atas: `RecurrenceForecastBoundaryTest` 6 + `Stage3ModulesUnitTest` 11 = **17/17 lulus**. Tes XLSX (28), repository, UI, dan sisanya **tidak dapat dijalankan** di sini. Ini **bukan** pengganti `gradlew`.
+
+**Keputusan produk menunggu persetujuan:** lihat `PRODUCT_DECISIONS.md` pada paket review (skema jangkar rekurensi; semantik hapus transaksi; identitas siklus saat snooze).

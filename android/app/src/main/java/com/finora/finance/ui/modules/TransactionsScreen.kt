@@ -37,6 +37,7 @@ fun TransactionsScreen(
     onRecordTransaction: (TransactionEntity, (Result<TransactionEntity>) -> Unit) -> Unit,
     onRecordRefund: (String, Long, String, String, (Result<TransactionEntity>) -> Unit) -> Unit,
     onDeleteTransaction: (String) -> Unit,
+    onUnvoidTransaction: (String) -> Unit,
     onDismissOperation: () -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
@@ -133,6 +134,13 @@ fun TransactionsScreen(
                                     val accLabel = accountNames[tx.accountId] ?: tx.accountId
                                     val destLabel = tx.destinationAccountId?.let { " → ${accountNames[it] ?: it}" }.orEmpty()
                                     val catLabel = tx.categoryId?.let { " · ${categoryNames[it] ?: it}" }.orEmpty()
+                                    if (tx.status == TransactionStatus.VOIDED) {
+                                        Text(
+                                            "DIBATALKAN (VOID) · tidak dihitung dalam saldo, laporan, anggaran, dan proyeksi",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = FinoraTheme.colors.error
+                                        )
+                                    }
                                     Text(
                                         "$accLabel$destLabel$catLabel · ${tx.status.name}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -142,8 +150,12 @@ fun TransactionsScreen(
                                         if (tx.type == TransactionType.EXPENSE && tx.parentTransactionId == null && tx.status != TransactionStatus.REVERSED && tx.status != TransactionStatus.VOIDED) {
                                             TextButton(onClick = { refundTarget = tx }) { Text("Refund") }
                                         }
-                                        TextButton(onClick = { deleteTarget = tx }) {
-                                            Text("Hapus", color = FinoraTheme.colors.error)
+                                        if (tx.status == TransactionStatus.VOIDED) {
+                                            TextButton(onClick = { onUnvoidTransaction(tx.id) }) { Text("Pulihkan") }
+                                        } else if (tx.status != TransactionStatus.REVERSED) {
+                                            TextButton(onClick = { deleteTarget = tx }) {
+                                                Text("Batalkan (Void)", color = FinoraTheme.colors.error)
+                                            }
                                         }
                                     }
                                 }
@@ -187,9 +199,9 @@ fun TransactionsScreen(
 
     deleteTarget?.let { tx ->
         FinoraConfirmDialog(
-            title = "Hapus Transaksi",
-            message = "Hapus '${tx.description}' (${Formatters.formatIdr(tx.amount)})? Entri buku besar akan dibatalkan secara atomik; riwayat audit tetap tersimpan.",
-            confirmLabel = "Hapus",
+            title = "Batalkan (Void) Transaksi",
+            message = "Batalkan '${tx.description}' (${Formatters.formatIdr(tx.amount)})? Transaksi tetap tersimpan dengan status VOID beserta riwayat audit dan refund tertaut, tetapi tidak lagi dihitung dalam saldo, laporan, anggaran, dan proyeksi. Dapat dipulihkan jika masih konsisten.",
+            confirmLabel = "Void",
             isDestructive = true,
             onConfirm = { onDeleteTransaction(tx.id); deleteTarget = null },
             onDismiss = { deleteTarget = null }

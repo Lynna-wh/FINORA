@@ -9,7 +9,7 @@ Perintah yang dijalankan: `npm test` (`npx vitest run`).
   - `tests/v11_modules_and_benchmarks.test.ts`: **11/11 tes lulus** (`7.864 ms`)
 - **Cakupan Uji v2.0 + v1.1 yang Benar-Benar Dieksekusi**:
   1. Invarian Rupiah (`Long`/Safe Integer), skenario lengkap 13 langkah (transfer, tabungan virtual, utang, piutang, bunga), *overdraft*, reversal edit transaksi, penghapusan bebas *orphan*, dan penguncian `RECONCILED`.
-  2. Hashing PIN `PBKDF2-HMAC-SHA256`, enkripsi/dekripsi cadangan `AES-256-GCM` & checksum `SHA-256`, isolasi data demo (`isDemo`).
+  2. *(Hashing PIN dihapus bersama fitur App PIN; tidak lagi diuji)* Enkripsi/dekripsi cadangan `AES-256-GCM` & checksum `SHA-256`, isolasi data demo (`isDemo`).
   3. **`REFUND` Penuh/Sebagian (M02/M05/M08/M09)**: Mengurangi pengeluaran neto & anggaran tanpa menaikkan `totalIncome` serta menolak *over-refund*.
   4. **M16 & M23**: Pembuatan langganan/tagihan, preservasi `SubscriptionPriceHistory`, aksi notifikasi *Tunda 24 Jam* (`snoozeNotificationTarget`), serta *Tandai Lunas* atomik & idempoten.
   5. **M17 Kalender Keuangan**: Agregasi 6 sumber agenda (*transaksi, langganan, jadwal berulang, jatuh tempo utang, pengingat, agenda kustom*) tanpa mengubah buku besar.

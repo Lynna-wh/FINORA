@@ -27,6 +27,7 @@ import com.finora.finance.data.local.RecurringTransactionEntity
 import com.finora.finance.data.local.ReminderEntity
 import com.finora.finance.data.local.SubscriptionBillEntity
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.RecurrenceFrequency
 import com.finora.finance.domain.model.TransactionType
 import com.finora.finance.ui.components.*
@@ -206,7 +207,7 @@ fun NotificationsScreen(
                         FinanceSummaryCard(
                             label = sub.name,
                             value = Formatters.formatIdr(sub.amount),
-                            sublabel = "Jatuh tempo ${Formatters.formatDateId(sub.nextDueMillis)} · ${sub.cycle.name}"
+                            sublabel = "Jatuh tempo ${Formatters.formatDateId(PlanningEngine.effectiveDueMillis(sub))} · ${sub.cycle.name}"
                         )
                     }
                 }

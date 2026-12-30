@@ -58,7 +58,7 @@ export function OnboardingFlow({
               {step === 1 && 'Selamat Datang di FINORA'}
               {step === 2 && 'Mata Uang & Format Tanggal'}
               {step === 3 && 'Buat Akun Pertama Anda'}
-              {step === 4 && 'Keamanan PIN & Data Awal'}
+              {step === 4 && 'Keamanan & Data Awal'}
             </h1>
           </div>
           <div className="flex items-center gap-1.5">

@@ -25,6 +25,7 @@ import com.finora.finance.MainActivity
 import com.finora.finance.data.local.FinoraDao
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.TransactionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -107,9 +108,9 @@ internal suspend fun buildWidgetSnapshotData(
 
     val activeSubs = subs
         .filter { it.isActive }
-        .sortedBy { it.nextDueMillis }
+        .sortedBy { PlanningEngine.effectiveDueMillis(it) }
         .take(3)
-        .map { it.name to "${Formatters.formatDateId(it.nextDueMillis)} · ${Formatters.formatIdr(it.amount, mask)}" }
+        .map { it.name to "${Formatters.formatDateId(PlanningEngine.effectiveDueMillis(it))} · ${Formatters.formatIdr(it.amount, mask)}" }
 
     return WidgetSnapshotData(
         availableCash = pos.totalAvailableCash,

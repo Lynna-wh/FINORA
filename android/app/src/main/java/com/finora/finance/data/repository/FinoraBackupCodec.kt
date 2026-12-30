@@ -2,6 +2,7 @@ package com.finora.finance.data.repository
 
 import com.finora.finance.data.local.*
 import com.finora.finance.domain.engine.FinancialEngine
+import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -198,7 +199,9 @@ data class BackupRecurringDto(
     val isActive: Boolean = true,
     val notes: String = "",
     val isDemo: Boolean = false,
-    val createdAt: Long
+    val createdAt: Long,
+    /** Backup schema v4. Absent in legacy (v1-v3) backups -> 0 -> deterministic fallback on restore. */
+    val anchorDay: Int = 0
 )
 
 @Serializable
@@ -233,7 +236,10 @@ data class BackupSubscriptionDto(
     val notes: String = "",
     val isDemo: Boolean = false,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** Backup schema v4. Absent in legacy (v1-v3) backups -> defaults -> deterministic fallback on restore. */
+    val anchorDay: Int = 0,
+    val snoozedUntilMillis: Long? = null
 )
 
 @Serializable
@@ -331,7 +337,7 @@ data class BackupSettingsDto(
 
 @Serializable
 data class FinoraBackupPayload(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val exportedAt: Long,
     val accounts: List<BackupAccountDto> = emptyList(),
     val categories: List<BackupCategoryDto> = emptyList(),
@@ -391,7 +397,7 @@ object FinoraBackupCodec {
 
     fun decodeAndValidate(rawPayloadJson: String): Result<DecodedBackupEntities> = runCatching {
         val p = json.decodeFromString<FinoraBackupPayload>(rawPayloadJson)
-        require(p.schemaVersion in 1..3) { "Versi skema cadangan ${p.schemaVersion} tidak didukung." }
+        require(p.schemaVersion in 1..4) { "Versi skema cadangan ${p.schemaVersion} tidak didukung." }
 
         val accounts = p.accounts.map {
             AccountEntity(
@@ -541,13 +547,13 @@ object FinoraBackupCodec {
                 DebtPaymentEntity(it.id, it.debtId, it.principalAmount, it.interestAmount, it.accountId, it.principalTransactionId, it.interestTransactionId, it.notes, it.dateMillis, it.isDemo, it.createdAt)
             },
             recurringTransactions = p.recurringTransactions.map {
-                RecurringTransactionEntity(it.id, it.title, it.type, it.amount, it.accountId, it.destinationAccountId, it.categoryId, it.frequency, it.customIntervalDays, it.nextRunMillis, it.lastRunPeriodKey, it.isActive, it.notes, it.isDemo, it.createdAt)
+                RecurringTransactionEntity(it.id, it.title, it.type, it.amount, it.accountId, it.destinationAccountId, it.categoryId, it.frequency, it.customIntervalDays, it.nextRunMillis, it.lastRunPeriodKey, it.isActive, it.notes, it.isDemo, it.createdAt, PlanningEngine.resolveAnchorDay(it.anchorDay, it.nextRunMillis, it.createdAt))
             },
             reminders = p.reminders.map {
                 ReminderEntity(it.id, it.title, it.kind, it.dueDateMillis, it.amount, it.relatedId, it.isCompleted, it.isEnabled, it.isDemo, it.createdAt)
             },
             subscriptions = p.subscriptions.map {
-                SubscriptionBillEntity(it.id, it.name, it.kind, it.amount, it.cycle, it.customIntervalDays, it.accountId, it.categoryId, it.nextDueMillis, it.reminderDaysBefore, it.lastPaidCycleKey, it.isAutoReminderEnabled, it.isActive, it.notes, it.isDemo, it.createdAt, it.updatedAt)
+                SubscriptionBillEntity(it.id, it.name, it.kind, it.amount, it.cycle, it.customIntervalDays, it.accountId, it.categoryId, it.nextDueMillis, it.reminderDaysBefore, it.lastPaidCycleKey, it.isAutoReminderEnabled, it.isActive, it.notes, it.isDemo, it.createdAt, it.updatedAt, PlanningEngine.resolveAnchorDay(it.anchorDay, it.nextDueMillis, it.createdAt), it.snoozedUntilMillis)
             },
             subscriptionPriceHistory = p.subscriptionPriceHistory.map {
                 SubscriptionPriceHistoryEntity(it.id, it.subscriptionId, it.oldAmount, it.newAmount, it.effectiveAt, it.reason)

@@ -12,8 +12,8 @@
 
 ## 1. Perlindungan PIN, Widget, & Autentikasi *(Catatan Historis P0 — Implementasi PIN Android & Web Telah Dihapus)*
 
-- **Tanpa PIN Teks Polos**: PIN di-hash menggunakan `PBKDF2-HMAC-SHA256` (100.000 iterasi) dengan salt acak 16-byte per pengguna.
-- **Batas Percobaan & Cooldown**: Setelah 5 kali kegagalan verifikasi PIN, aplikasi memberlakukan jeda kunci bertingkat (`30 detik`, `60 detik`, dst. hingga `300 detik`).
+- **[DIHAPUS — historis P0]** PIN di-hash menggunakan `PBKDF2-HMAC-SHA256` (100.000 iterasi) dengan salt acak 16-byte per pengguna.
+- **[DIHAPUS — historis P0]** Batas percobaan & cooldown: setelah 5 kali kegagalan verifikasi PIN, aplikasi memberlakukan jeda kunci bertingkat (`30 detik`, `60 detik`, dst. hingga `300 detik`).
 - **Android Keystore & Biometrik (dihapus)**: implementasi lama di `SecurityManagers.kt` (`PinSecurityManager`, `EncryptedSharedPreferences`, `BiometricPrompt`) telah dihapus; yang tersisa hanya `BackupCryptoManager` (AES-256-GCM + PBKDF2 + SHA-256 untuk cadangan).
 - **Privasi Layar Android, Widget M22 & Notifikasi M23**:
   - `MainActivity` mengaktifkan `WindowManager.LayoutParams.FLAG_SECURE` untuk mencegah tangkapan layar pada aplikasi.

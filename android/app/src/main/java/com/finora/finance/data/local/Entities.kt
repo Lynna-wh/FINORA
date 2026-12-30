@@ -227,7 +227,9 @@ data class RecurringTransactionEntity(
     val isActive: Boolean = true,
     val notes: String = "",
     val isDemo: Boolean = false,
-    val createdAt: Long
+    val createdAt: Long,
+    /** Room v4: persistent intended day-of-month (1..31) in Asia/Jakarta. 0 = unset -> deterministic legacy fallback. */
+    val anchorDay: Int = 0
 )
 
 @Entity(tableName = "reminders")
@@ -279,7 +281,7 @@ data class AppSettingsEntity(
     val scheduledBackupEnabled: Boolean = false,
     val scheduledBackupTreeUri: String? = null,
     val demoDataActive: Boolean = false,
-    val schemaVersion: Int = 3
+    val schemaVersion: Int = 4
 )
 
 @Entity(tableName = "backup_metadata")
@@ -324,7 +326,11 @@ data class SubscriptionBillEntity(
     val notes: String = "",
     val isDemo: Boolean = false,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** Room v4: persistent intended day-of-month (1..31) in Asia/Jakarta. 0 = unset -> deterministic legacy fallback. */
+    val anchorDay: Int = 0,
+    /** Room v4: reminder/payment-expected time after a snooze. NEVER changes [nextDueMillis] (= billing-cycle identity). */
+    val snoozedUntilMillis: Long? = null
 )
 
 @Entity(

@@ -25,16 +25,81 @@ object PlanningEngine {
         SubscriptionCycle.WEEKLY, SubscriptionCycle.CUSTOM -> jakartaDayKey(dueMillis)
     }
 
-    fun computeNextDueMillis(currentDueMillis: Long, cycle: SubscriptionCycle, customDays: Int? = null): Long {
-        val zdt = Instant.ofEpochMilli(currentDueMillis).atZone(JAKARTA)
-        return when (cycle) {
-            SubscriptionCycle.WEEKLY -> zdt.plusWeeks(1).toInstant().toEpochMilli()
-            SubscriptionCycle.MONTHLY -> zdt.plusMonths(1).toInstant().toEpochMilli()
-            SubscriptionCycle.QUARTERLY -> zdt.plusMonths(3).toInstant().toEpochMilli()
-            SubscriptionCycle.YEARLY -> zdt.plusYears(1).toInstant().toEpochMilli()
-            SubscriptionCycle.CUSTOM -> currentDueMillis + (customDays ?: 30).coerceAtLeast(1) * DAY_MS
+    /**
+     * Next billing-cycle due date. Delegates to the single canonical calendar calculation
+     * [computeNextRecurringMillis] so subscriptions and recurring transactions can never disagree.
+     * [anchorDay] is the persisted intended day-of-month (Jan 31 -> Feb 28/29 -> Mar 31 ...).
+     */
+    fun computeNextDueMillis(
+        currentDueMillis: Long,
+        cycle: SubscriptionCycle,
+        customDays: Int? = null,
+        anchorDay: Int? = null
+    ): Long {
+        val freq = when (cycle) {
+            SubscriptionCycle.WEEKLY -> RecurrenceFrequency.WEEKLY
+            SubscriptionCycle.MONTHLY -> RecurrenceFrequency.MONTHLY
+            SubscriptionCycle.QUARTERLY -> RecurrenceFrequency.QUARTERLY
+            SubscriptionCycle.YEARLY -> RecurrenceFrequency.YEARLY
+            SubscriptionCycle.CUSTOM -> RecurrenceFrequency.CUSTOM
         }
+        return computeNextRecurringMillis(currentDueMillis, freq, customDays, anchorDay?.takeIf { it in 1..31 })
     }
+
+    // ---- Persistent anchor day (Room v4) --------------------------------------------------------
+
+    /** Asia/Jakarta day-of-month of [millis]. */
+    fun jakartaDayOfMonth(millis: Long): Int = Instant.ofEpochMilli(millis).atZone(JAKARTA).dayOfMonth
+
+    private fun isLastDayOfJakartaMonth(millis: Long): Boolean {
+        val d = Instant.ofEpochMilli(millis).atZone(JAKARTA).toLocalDate()
+        return d.dayOfMonth == d.lengthOfMonth()
+    }
+
+    /**
+     * Deterministic fallback for legacy rows (identical to RecurrenceMigrationSql):
+     * day of [nextMillis]; if [nextMillis] is the last day of its month (it may have been clamped) and the
+     * createdAt day is larger, the createdAt day. The original intent cannot be recovered with certainty.
+     */
+    fun legacyAnchorDay(nextMillis: Long, createdAtMillis: Long): Int {
+        val nextDay = jakartaDayOfMonth(nextMillis)
+        val createdDay = jakartaDayOfMonth(createdAtMillis)
+        return if (isLastDayOfJakartaMonth(nextMillis) && createdDay > nextDay) createdDay else nextDay
+    }
+
+    /** Stored anchor when valid (1..31), otherwise [legacyAnchorDay]. */
+    fun resolveAnchorDay(stored: Int, nextMillis: Long, createdAtMillis: Long): Int =
+        if (stored in 1..31) stored else legacyAnchorDay(nextMillis, createdAtMillis)
+
+    fun subscriptionAnchorDay(sub: SubscriptionBillEntity): Int =
+        resolveAnchorDay(sub.anchorDay, sub.nextDueMillis, sub.createdAt)
+
+    // ---- Snooze / cycle identity ----------------------------------------------------------------
+
+    /**
+     * Cycle identity of a subscription = key of [SubscriptionBillEntity.nextDueMillis] (the ORIGINAL due date).
+     * Snoozing never alters it.
+     */
+    fun subscriptionCycleKey(sub: SubscriptionBillEntity): String =
+        computeSubscriptionCycleKey(sub.nextDueMillis, sub.cycle)
+
+    /** When the user should be reminded / is expected to pay: the snooze target if later than the due date. */
+    fun effectiveDueMillis(sub: SubscriptionBillEntity): Long =
+        sub.snoozedUntilMillis?.takeIf { it > sub.nextDueMillis } ?: sub.nextDueMillis
+
+    /** Pure snooze: moves only [SubscriptionBillEntity.snoozedUntilMillis]; nextDueMillis/anchor/cycle stay put. */
+    fun snoozeSubscription(sub: SubscriptionBillEntity, deltaMillis: Long, nowMillis: Long): SubscriptionBillEntity =
+        sub.copy(snoozedUntilMillis = FinancialEngine.safeAdd(effectiveDueMillis(sub), deltaMillis), updatedAt = nowMillis)
+
+    /** Pure payment advance: next cycle from the ORIGINAL due date + anchor; clears any snooze. */
+    fun advanceSubscriptionAfterPayment(sub: SubscriptionBillEntity, cycleKey: String, nowMillis: Long): SubscriptionBillEntity =
+        sub.copy(
+            lastPaidCycleKey = cycleKey,
+            nextDueMillis = computeNextDueMillis(sub.nextDueMillis, sub.cycle, sub.customIntervalDays, subscriptionAnchorDay(sub)),
+            anchorDay = subscriptionAnchorDay(sub),
+            snoozedUntilMillis = null,
+            updatedAt = nowMillis
+        )
 
     /**
      * Month-end recurrence policy (Asia/Jakarta):
@@ -62,6 +127,40 @@ object PlanningEngine {
             RecurrenceFrequency.YEARLY -> clampAnchor(zdt.plusYears(1))
             RecurrenceFrequency.CUSTOM -> currentMillis + (customDays ?: 30).coerceAtLeast(1) * DAY_MS
         }
+    }
+
+    /**
+     * Anchor day-of-month used by the recurring executor, forecast and calendar so they never disagree.
+     * Uses the persisted [RecurringTransactionEntity.anchorDay]; legacy rows fall back deterministically.
+     * It is NEVER inferred from the last execution date.
+     */
+    fun recurringAnchorDay(rec: RecurringTransactionEntity): Int =
+        resolveAnchorDay(rec.anchorDay, rec.nextRunMillis, rec.createdAt)
+
+    /**
+     * Every not-yet-executed run of [rec] inside [fromMillis]..[toMillis]. Runs whose period key was
+     * already executed (lastRunPeriodKey) are skipped so a forecast never double-counts a posted run.
+     */
+    fun recurringOccurrencesBetween(
+        rec: RecurringTransactionEntity,
+        fromMillis: Long,
+        toMillis: Long,
+        maxOccurrences: Int = 400
+    ): List<Long> {
+        val anchor = recurringAnchorDay(rec)
+        val out = mutableListOf<Long>()
+        var cursor = rec.nextRunMillis
+        var guard = 0
+        while (cursor <= toMillis && guard < maxOccurrences) {
+            guard++
+            if (cursor >= fromMillis &&
+                computeRecurringPeriodKey(cursor, rec.frequency) != rec.lastRunPeriodKey
+            ) out += cursor
+            val next = computeNextRecurringMillis(cursor, rec.frequency, rec.customIntervalDays, anchor)
+            if (next <= cursor) break
+            cursor = next
+        }
+        return out
     }
 
     fun computeRecurringPeriodKey(millis: Long, frequency: RecurrenceFrequency): String = when (frequency) {
@@ -101,8 +200,9 @@ object PlanningEngine {
             val ck = computeSubscriptionCycleKey(s.nextDueMillis, s.cycle)
             if (s.lastPaidCycleKey != ck) {
                 unpaid = FinancialEngine.safeAdd(unpaid, s.amount)
-                if (s.nextDueMillis < nowMillis) overdue++
-                else if (s.nextDueMillis <= nowMillis + s.reminderDaysBefore.coerceAtLeast(1) * DAY_MS) dueSoon++
+                val due = effectiveDueMillis(s)
+                if (due < nowMillis) overdue++
+                else if (due <= nowMillis + s.reminderDaysBefore.coerceAtLeast(1) * DAY_MS) dueSoon++
             }
         }
         return SubscriptionSummary(
@@ -218,26 +318,33 @@ object PlanningEngine {
 
         for (sub in subscriptions) {
             if (!sub.isActive) continue
+            val anchor = subscriptionAnchorDay(sub)
             var cursor = sub.nextDueMillis
             var guard = 0
+            var first = true
             while (cursor <= endMillis && guard < 60) {
                 guard++
-                if (cursor >= nowMillis) {
+                // Cycle identity always comes from the ORIGINAL due date; only the first (current) cycle can be snoozed.
+                val expected = if (first) effectiveDueMillis(sub) else cursor
+                first = false
+                if (expected in nowMillis..endMillis) {
                     val ck = computeSubscriptionCycleKey(cursor, sub.cycle)
                     if (sub.lastPaidCycleKey != ck) {
-                        val dk = jakartaDayKey(cursor)
+                        val dk = jakartaDayKey(expected)
                         outByDay[dk] = FinancialEngine.safeAdd(outByDay[dk] ?: 0L, sub.amount)
                     }
                 }
-                cursor = computeNextDueMillis(cursor, sub.cycle, sub.customIntervalDays)
+                val next = computeNextDueMillis(cursor, sub.cycle, sub.customIntervalDays, anchor)
+                if (next <= cursor) break
+                cursor = next
             }
         }
 
         // Exclude internal transfers from cash flow inflow/outflow
         for (rec in recurring) {
             if (!rec.isActive || rec.type == TransactionType.TRANSFER || rec.type == TransactionType.SAVINGS_TRANSFER) continue
-            if (rec.nextRunMillis in nowMillis..endMillis) {
-                val dk = jakartaDayKey(rec.nextRunMillis)
+            for (run in recurringOccurrencesBetween(rec, nowMillis, endMillis)) {
+                val dk = jakartaDayKey(run)
                 if (rec.type == TransactionType.INCOME) inByDay[dk] = FinancialEngine.safeAdd(inByDay[dk] ?: 0L, rec.amount)
                 else if (rec.type == TransactionType.EXPENSE) outByDay[dk] = FinancialEngine.safeAdd(outByDay[dk] ?: 0L, rec.amount)
             }
@@ -413,14 +520,15 @@ object PlanningEngine {
         }
 
         for (sub in subscriptions) {
-            if (!sub.isActive || sub.nextDueMillis < startMillis || sub.nextDueMillis > endMillis) continue
-            val ck = computeSubscriptionCycleKey(sub.nextDueMillis, sub.cycle)
+            val shownAt = effectiveDueMillis(sub)
+            if (!sub.isActive || shownAt < startMillis || shownAt > endMillis) continue
+            val ck = subscriptionCycleKey(sub)
             items += CalendarEventItem(
-                id = "cal-sub-${sub.id}",
+                id = "cal-sub-${sub.id}-$ck",
                 source = CalendarEventSource.SUBSCRIPTION,
                 title = sub.name,
-                dateMillis = sub.nextDueMillis,
-                dayKey = jakartaDayKey(sub.nextDueMillis),
+                dateMillis = shownAt,
+                dayKey = jakartaDayKey(shownAt),
                 amount = sub.amount,
                 isInflow = false,
                 isCompleted = sub.lastPaidCycleKey == ck,
@@ -429,19 +537,21 @@ object PlanningEngine {
         }
 
         for (rec in recurring) {
-            if (!rec.isActive || rec.nextRunMillis < startMillis || rec.nextRunMillis > endMillis) continue
+            if (!rec.isActive) continue
             val isInflow = rec.type == TransactionType.INCOME
-            items += CalendarEventItem(
-                id = "cal-rec-${rec.id}",
-                source = CalendarEventSource.RECURRING,
-                title = rec.title,
-                dateMillis = rec.nextRunMillis,
-                dayKey = jakartaDayKey(rec.nextRunMillis),
-                amount = rec.amount,
-                isInflow = isInflow,
-                isCompleted = false,
-                relatedEntityId = rec.id
-            )
+            for (run in recurringOccurrencesBetween(rec, startMillis, endMillis)) {
+                items += CalendarEventItem(
+                    id = "cal-rec-${rec.id}-${jakartaDayKey(run)}",
+                    source = CalendarEventSource.RECURRING,
+                    title = rec.title,
+                    dateMillis = run,
+                    dayKey = jakartaDayKey(run),
+                    amount = rec.amount,
+                    isInflow = isInflow,
+                    isCompleted = false,
+                    relatedEntityId = rec.id
+                )
+            }
         }
 
         for (d in debts) {

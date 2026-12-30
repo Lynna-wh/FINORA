@@ -263,7 +263,7 @@ class ScheduledBackupWorker(
                         createdAt = System.currentTimeMillis(),
                         encrypted = false,
                         checksumSha256 = "",
-                        schemaVersion = 3,
+                        schemaVersion = 4,
                         recordCount = 0,
                         status = "PERMISSION_REVOKED",
                         notes = "Izin folder SAF dicabut pengguna. Pilih ulang folder cadangan."
@@ -318,7 +318,7 @@ class ScheduledBackupWorker(
                         createdAt = System.currentTimeMillis(),
                         encrypted = false,
                         checksumSha256 = "",
-                        schemaVersion = 3,
+                        schemaVersion = 4,
                         recordCount = 0,
                         status = "FAILED",
                         notes = "Cadangan terjadwal error: ${t.javaClass.simpleName}"

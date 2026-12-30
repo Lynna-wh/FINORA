@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.finora.finance.data.local.*
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.engine.VoidPolicy
 import com.finora.finance.domain.model.*
 import com.finora.finance.notification.NotificationActionIdempotency
 import com.finora.finance.security.BackupCryptoManager
@@ -644,8 +645,12 @@ class FinoraRepository(
                 val dest = requireNotNull(dao.getAccountById(destId)) { "Akun tujuan tidak ditemukan." }
                 require(dest.isActive && !dest.isArchived) { "Akun tujuan '${dest.name}' tidak aktif atau diarsipkan." }
             }
-            dao.upsertRecurring(rec)
-            rec
+            // New record: the anchor is the day the user chose for the first run (never inferred later).
+            val withAnchor = rec.copy(
+                anchorDay = if (rec.anchorDay in 1..31) rec.anchorDay else PlanningEngine.jakartaDayOfMonth(rec.nextRunMillis)
+            )
+            dao.upsertRecurring(withAnchor)
+            withAnchor
         }
         notifyDataMutated()
         return saved
@@ -662,9 +667,7 @@ class FinoraRepository(
                 db.withTransaction {
                     val current = dao.getRecurringById(rec.id) ?: return@withTransaction false
                     if (!current.isActive || current.nextRunMillis > nowMillis) return@withTransaction false
-                    val anchorDay = Instant.ofEpochMilli(current.createdAt)
-                        .atZone(PlanningEngine.jakartaZone())
-                        .dayOfMonth
+                    val anchorDay = PlanningEngine.recurringAnchorDay(current)
                     val periodKey = PlanningEngine.computeRecurringPeriodKey(current.nextRunMillis, current.frequency)
                     val postingKey = "rec:${current.id}:$periodKey"
                     val nextMillis = PlanningEngine.computeNextRecurringMillis(
@@ -675,7 +678,7 @@ class FinoraRepository(
                     )
 
                     if (current.lastRunPeriodKey == periodKey || dao.getActiveTransactionByPostingKey(postingKey) != null) {
-                        dao.upsertRecurring(current.copy(nextRunMillis = nextMillis))
+                        dao.upsertRecurring(current.copy(nextRunMillis = nextMillis, anchorDay = anchorDay))
                         return@withTransaction false
                     }
 
@@ -716,7 +719,7 @@ class FinoraRepository(
                         }
                     }
                     current.destinationAccountId?.let { syncAccountBalance(it) }
-                    dao.upsertRecurring(current.copy(nextRunMillis = nextMillis, lastRunPeriodKey = periodKey))
+                    dao.upsertRecurring(current.copy(nextRunMillis = nextMillis, lastRunPeriodKey = periodKey, anchorDay = anchorDay))
                     dao.markNetWorthSnapshotsStaleSince(current.nextRunMillis)
                     true
                 }
@@ -918,7 +921,7 @@ class FinoraRepository(
             val efConfig = dao.getEmergencyFundConfig()
 
             FinoraBackupPayload(
-                schemaVersion = 3,
+                schemaVersion = 4,
                 exportedAt = now,
                 accounts = accounts.map {
                     BackupAccountDto(it.id, it.name, it.type, it.openingBalance, it.cachedBalance, it.currency, it.description, it.icon, it.colorHex, it.isActive, it.isArchived, it.allowOverdraft, false, it.createdAt, it.updatedAt)
@@ -951,13 +954,13 @@ class FinoraRepository(
                     BackupDebtPaymentDto(it.id, it.debtId, it.principalAmount, it.interestAmount, it.accountId, it.principalTransactionId, it.interestTransactionId, it.notes, it.dateMillis, false, it.createdAt)
                 },
                 recurringTransactions = recurring.map {
-                    BackupRecurringDto(it.id, it.title, it.type, it.amount, it.accountId, it.destinationAccountId, it.categoryId, it.frequency, it.customIntervalDays, it.nextRunMillis, it.lastRunPeriodKey, it.isActive, it.notes, false, it.createdAt)
+                    BackupRecurringDto(it.id, it.title, it.type, it.amount, it.accountId, it.destinationAccountId, it.categoryId, it.frequency, it.customIntervalDays, it.nextRunMillis, it.lastRunPeriodKey, it.isActive, it.notes, false, it.createdAt, PlanningEngine.recurringAnchorDay(it))
                 },
                 reminders = reminders.map {
                     BackupReminderDto(it.id, it.title, it.kind, it.dueDateMillis, it.amount, it.relatedId, it.isCompleted, it.isEnabled, false, it.createdAt)
                 },
                 subscriptions = subs.map {
-                    BackupSubscriptionDto(it.id, it.name, it.kind, it.amount, it.cycle, it.customIntervalDays, it.accountId, it.categoryId, it.nextDueMillis, it.reminderDaysBefore, it.lastPaidCycleKey, it.isAutoReminderEnabled, it.isActive, it.notes, false, it.createdAt, it.updatedAt)
+                    BackupSubscriptionDto(it.id, it.name, it.kind, it.amount, it.cycle, it.customIntervalDays, it.accountId, it.categoryId, it.nextDueMillis, it.reminderDaysBefore, it.lastPaidCycleKey, it.isAutoReminderEnabled, it.isActive, it.notes, false, it.createdAt, it.updatedAt, PlanningEngine.subscriptionAnchorDay(it), it.snoozedUntilMillis)
                 },
                 subscriptionPriceHistory = dao.getAllSubscriptionPriceHistory().filter { it.subscriptionId in subIds }.map {
                     BackupSubscriptionPriceHistoryDto(it.id, it.subscriptionId, it.oldAmount, it.newAmount, it.effectiveAt, it.reason)
@@ -1014,7 +1017,7 @@ class FinoraRepository(
                 createdAt = System.currentTimeMillis(),
                 encrypted = encrypted,
                 checksumSha256 = checksumSha256,
-                schemaVersion = 3,
+                schemaVersion = 4,
                 recordCount = recordCount,
                 status = status,
                 notes = notes
@@ -1120,10 +1123,10 @@ class FinoraRepository(
                             scheduledBackupEnabled = s.scheduledBackupEnabled,
                             scheduledBackupTreeUri = s.scheduledBackupTreeUri,
                             demoDataActive = false,
-                            schemaVersion = 3
+                            schemaVersion = 4
                         )
                     } else {
-                        base.copy(demoDataActive = false, schemaVersion = 3)
+                        base.copy(demoDataActive = false, schemaVersion = 4)
                     }
                 }
                 dao.saveSettings(restoredSettings)
@@ -1413,58 +1416,153 @@ class FinoraRepository(
     }
 
     /**
-     * Atomically deletes a transaction and any linked child REFUND transactions
-     * while enforcing overdraft constraints on every affected account.
+     * "Delete" entry point. Transactions that have affected accounting (they own ledger rows) are VOIDED, never
+     * physically removed (product decision 4.2). Only a row that never produced any ledger entry is physically deleted.
      */
     suspend fun deleteTransaction(txId: String, allowUnlockReconciled: Boolean = false) {
+        val hasLedger = db.withTransaction { dao.countLedgerEntriesForTransaction(txId) > 0 }
+        if (hasLedger) {
+            voidTransaction(txId, "Dihapus pengguna", allowUnlockReconciled)
+            return
+        }
         db.withTransaction {
             val existing = requireNotNull(dao.getTransactionById(txId)) { "Transaksi tidak ditemukan." }
-            if (existing.status == TransactionStatus.RECONCILED && !allowUnlockReconciled) {
-                error("Transaksi terkonsiliasi harus dibuka kunci terlebih dahulu.")
+            require(dao.getAllRefundsForParent(txId).isEmpty()) {
+                "Transaksi memiliki refund tertaut dan tidak dapat dihapus fisik."
             }
-
-            val childRefunds = dao.getAllRefundsForParent(txId)
-            if (childRefunds.any { it.status == TransactionStatus.RECONCILED } && !allowUnlockReconciled) {
-                error("Refund tertaut sudah direkonsiliasi dan harus dibuka kunci terlebih dahulu.")
-            }
-
-            val affectedAccountIds = mutableSetOf<String>()
-            affectedAccountIds += existing.accountId
-            existing.destinationAccountId?.let { affectedAccountIds += it }
-            for (refund in childRefunds) {
-                affectedAccountIds += refund.accountId
-                refund.destinationAccountId?.let { affectedAccountIds += it }
-            }
-            val preDeleteBalances = affectedAccountIds.associateWith { dao.computeAccountBalanceFromLedger(it) }
-
-            var earliestDateMillis = existing.dateMillis
-            for (refund in childRefunds) {
-                if (refund.dateMillis < earliestDateMillis) earliestDateMillis = refund.dateMillis
-                dao.deleteLedgerEntriesForTransaction(refund.id)
-                dao.deleteTransactionById(refund.id)
-            }
-
-            dao.deleteLedgerEntriesForTransaction(txId)
             dao.deleteTransactionById(txId)
-
-            for (accountId in affectedAccountIds) {
-                val newBal = syncAccountBalance(accountId)
-                val preBal = preDeleteBalances[accountId] ?: 0L
-                if (newBal < 0L && newBal < preBal) {
-                    val acc = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
-                    require(acc.allowOverdraft) {
-                        "Penghapusan transaksi ditolak: saldo akun '${acc.name}' akan menjadi negatif (overdraft dinonaktifkan)."
-                    }
-                }
-            }
-            dao.markNetWorthSnapshotsStaleSince(earliestDateMillis)
             dao.insertAuditLog(
                 AuditLogEntity(
                     id = "aud-${UUID.randomUUID().toString().take(8)}",
                     action = "TX_DELETE",
                     entityId = txId,
-                    summary = "Hapus transaksi ${existing.description} (+${childRefunds.size} refund tertaut)",
+                    summary = "Hapus fisik transaksi ${existing.description} (tidak pernah memengaruhi pembukuan)",
                     timestamp = System.currentTimeMillis()
+                )
+            )
+        }
+        notifyDataMutated()
+    }
+
+    /**
+     * Atomically VOIDS a transaction: row, audit trail and refund links are preserved; ledger rows are flagged
+     * reversed with [VoidPolicy.voidMarker]; active child refunds are voided with [VoidPolicy.cascadeMarker]
+     * so a voided parent never keeps an active refund. Overdraft protection applies to every touched account.
+     */
+    suspend fun voidTransaction(txId: String, reason: String = "", allowUnlockReconciled: Boolean = false) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getTransactionById(txId)) { "Transaksi tidak ditemukan." }
+            VoidPolicy.voidBlockReason(existing)?.let { error(it) }
+            if (existing.status == TransactionStatus.RECONCILED && !allowUnlockReconciled) {
+                error("Transaksi terkonsiliasi harus dibuka kunci terlebih dahulu.")
+            }
+            val cascade = VoidPolicy.cascadeTargets(existing, dao.getAllRefundsForParent(txId))
+            if (cascade.any { it.status == TransactionStatus.RECONCILED } && !allowUnlockReconciled) {
+                error("Refund tertaut sudah direkonsiliasi dan harus dibuka kunci terlebih dahulu.")
+            }
+
+            val touched = mutableSetOf<String>()
+            for (t in listOf(existing) + cascade) {
+                touched += t.accountId
+                t.destinationAccountId?.let { touched += it }
+            }
+            val preBalances = touched.associateWith { dao.computeAccountBalanceFromLedger(it) }
+            val now = System.currentTimeMillis()
+            var earliest = existing.dateMillis
+
+            for (refund in cascade) {
+                if (refund.dateMillis < earliest) earliest = refund.dateMillis
+                dao.markLedgerEntriesReversed(refund.id, VoidPolicy.cascadeMarker(txId))
+                dao.updateTransaction(VoidPolicy.applyVoid(refund, now))
+            }
+            dao.markLedgerEntriesReversed(txId, VoidPolicy.voidMarker(txId))
+            dao.updateTransaction(VoidPolicy.applyVoid(existing, now))
+
+            for (accountId in touched) {
+                val newBal = syncAccountBalance(accountId)
+                val preBal = preBalances[accountId] ?: 0L
+                if (newBal < 0L && newBal < preBal) {
+                    val acc = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
+                    require(acc.allowOverdraft) {
+                        "Pembatalan transaksi ditolak: saldo akun '${acc.name}' akan menjadi negatif (overdraft dinonaktifkan)."
+                    }
+                }
+            }
+            dao.markNetWorthSnapshotsStaleSince(earliest)
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = "TX_VOID",
+                    entityId = txId,
+                    summary = "Void transaksi ${existing.description} (${existing.amount}) +${cascade.size} refund tertaut" +
+                        if (reason.isNotBlank()) ": $reason" else "",
+                    timestamp = now
+                )
+            )
+        }
+        notifyDataMutated()
+    }
+
+    /** Restores a VOIDED transaction only when [VoidPolicy.unvoidBlockReason] guarantees consistency. */
+    suspend fun unvoidTransaction(txId: String) {
+        db.withTransaction {
+            val existing = requireNotNull(dao.getTransactionById(txId)) { "Transaksi tidak ditemukan." }
+            val parent = existing.parentTransactionId?.let { dao.getTransactionById(it) }
+            val otherRefundTotal = if (existing.type == TransactionType.REFUND && existing.parentTransactionId != null) {
+                dao.getActiveRefundsForParent(existing.parentTransactionId!!)
+                    .filter { it.id != existing.id }
+                    .fold(0L) { acc, r -> FinancialEngine.safeAdd(acc, r.amount) }
+            } else 0L
+            val marker = VoidPolicy.voidMarker(txId)
+            VoidPolicy.unvoidBlockReason(
+                tx = existing,
+                parent = parent,
+                otherActiveRefundTotal = otherRefundTotal,
+                activeDuplicatePostingKey = dao.getActiveTransactionByPostingKey(existing.postingKey) != null,
+                hasRestorableLedger = dao.countLedgerEntriesByMarker(marker) > 0
+            )?.let { error(it) }
+            listOfNotNull(existing.accountId, existing.destinationAccountId).forEach { id ->
+                val acc = requireNotNull(dao.getAccountById(id)) { "Akun tidak ditemukan." }
+                require(acc.isActive && !acc.isArchived) { "Akun '${acc.name}' tidak aktif atau sudah diarsipkan." }
+            }
+
+            val cascadeMarker = VoidPolicy.cascadeMarker(txId)
+            val cascadeIds = dao.getTransactionIdsByLedgerMarker(cascadeMarker)
+            val touched = mutableSetOf<String>()
+            touched += existing.accountId
+            existing.destinationAccountId?.let { touched += it }
+            for (cid in cascadeIds) dao.getTransactionById(cid)?.let { c ->
+                touched += c.accountId
+                c.destinationAccountId?.let { touched += it }
+            }
+            val preBalances = touched.associateWith { dao.computeAccountBalanceFromLedger(it) }
+            val now = System.currentTimeMillis()
+
+            dao.restoreLedgerEntriesByMarker(marker)
+            dao.updateTransaction(existing.copy(status = TransactionStatus.POSTED, updatedAt = now))
+            dao.restoreLedgerEntriesByMarker(cascadeMarker)
+            for (cid in cascadeIds) dao.getTransactionById(cid)?.let { c ->
+                dao.updateTransaction(c.copy(status = TransactionStatus.POSTED, updatedAt = now))
+            }
+
+            for (accountId in touched) {
+                val newBal = syncAccountBalance(accountId)
+                val preBal = preBalances[accountId] ?: 0L
+                if (newBal < 0L && newBal < preBal) {
+                    val acc = requireNotNull(dao.getAccountById(accountId)) { "Akun tidak ditemukan." }
+                    require(acc.allowOverdraft) {
+                        "Pemulihan transaksi ditolak: saldo akun '${acc.name}' akan menjadi negatif (overdraft dinonaktifkan)."
+                    }
+                }
+            }
+            dao.markNetWorthSnapshotsStaleSince(existing.dateMillis)
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = "TX_UNVOID",
+                    entityId = txId,
+                    summary = "Pulihkan transaksi ${existing.description} (+${cascadeIds.size} refund tertaut)",
+                    timestamp = now
                 )
             )
         }
@@ -1480,7 +1578,13 @@ class FinoraRepository(
             require(acc.isActive && !acc.isArchived) {
                 "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
             }
-            dao.upsertSubscription(sub.copy(name = sub.name.trim(), notes = sub.notes.trim()))
+            dao.upsertSubscription(
+                sub.copy(
+                    name = sub.name.trim(),
+                    notes = sub.notes.trim(),
+                    anchorDay = if (sub.anchorDay in 1..31) sub.anchorDay else PlanningEngine.jakartaDayOfMonth(sub.nextDueMillis)
+                )
+            )
             sub
         }
         notifyDataMutated()
@@ -1603,11 +1707,7 @@ class FinoraRepository(
                 )
             )
             dao.upsertSubscription(
-                sub.copy(
-                    lastPaidCycleKey = cycleKey,
-                    nextDueMillis = PlanningEngine.computeNextDueMillis(sub.nextDueMillis, sub.cycle, sub.customIntervalDays),
-                    updatedAt = now
-                )
+                PlanningEngine.advanceSubscriptionAfterPayment(sub, cycleKey, now)
             )
             dao.markNetWorthSnapshotsStaleSince(now)
             dao.insertAuditLog(
@@ -1642,7 +1742,7 @@ class FinoraRepository(
             val now = System.currentTimeMillis()
             if (targetKind == "SUBSCRIPTION") {
                 val sub = dao.getSubscriptionById(targetId) ?: return@withTransaction
-                dao.upsertSubscription(sub.copy(nextDueMillis = sub.nextDueMillis + delta, updatedAt = now))
+                dao.upsertSubscription(PlanningEngine.snoozeSubscription(sub, delta, now))
             } else {
                 val rem = dao.getReminderById(targetId) ?: return@withTransaction
                 dao.upsertReminder(rem.copy(dueDateMillis = rem.dueDateMillis + delta))
