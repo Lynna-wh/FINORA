@@ -69,6 +69,14 @@ class FinoraComposeUiTest {
             app.repository.ensureInitialSeed()
         }
         val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+        // The activity is launched by the rule BEFORE this @Before clears/reseeds the DB. If the activity's own startup
+        // read landed on the emptied table it resolved to SETTINGS_DATABASE_ERROR (fail-closed by design, no auto-retry;
+        // measured: 4/10 full-class CI runs). Let that startup attempt finish, then use the app's own retry path on the
+        // freshly seeded DB. The final wait below is unchanged.
+        composeRule.waitUntil(timeoutMillis = 15_000L) { vm.settingsState.value.isLoaded }
+        if (vm.settingsState.value.phase != StartupSecurityPhase.SETTINGS_AVAILABLE) {
+            vm.retrySecurityInitialization()
+        }
         try {
             composeRule.waitUntil(timeoutMillis = 15_000L) {
                 val state = vm.settingsState.value
