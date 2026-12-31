@@ -160,7 +160,7 @@ class LinkedVoidTest {
     @Test fun cancelledDebtHasZeroOutstandingIsSettledAndCannotBeCancelledAgain() {
         val p = com.finora.finance.domain.engine.DebtCancelPolicy
         val c = p.cancelled(debt(paid = 0L, interest = 0L), "salah catat", 5L)
-        assertTrue(p.isCancelled(c)); assertEquals(0L, c.principalAmount - c.paidPrincipalAmount); assertTrue(c.isSettled)
+        assertTrue(p.isCancelled(c)); assertEquals(0L, c.principalAmount - c.paidPrincipalAmount); assertTrue(c.principalAmount > 0L); assertTrue(c.isSettled)
         assertTrue(c.notes.startsWith(p.MARKER)); assertTrue(c.notes.contains("salah catat"))
         assertNotNull(p.blockReason(c, 0, 0))
         assertFalse(p.isCancelled(debt()))

@@ -1390,6 +1390,7 @@ class FinoraDatabaseTest {
         assertEquals(100_000L, repo.computeAccountBalanceSql(acc.id))
         val d = db.dao().getDebtById(debt.id)!!
         assertFalse(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(d))
+        assertEquals(0L, d.paidPrincipalAmount)
         assertEquals(500_000L, d.principalAmount)
         assertEquals(TransactionStatus.POSTED, db.dao().getTransactionsForDebt(debt.id).single().status)
         assertEquals(auditBefore, db.dao().getAllAuditLogs().size)                        // nothing partially written

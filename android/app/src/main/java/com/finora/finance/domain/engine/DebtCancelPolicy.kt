@@ -5,14 +5,15 @@ import com.finora.finance.data.local.DebtEntity
 /**
  * Cancel Debt (product decision, option 2): only a debt with NO payments at all may be cancelled.
  * Representation (no schema change): origination transaction is VOIDED (ledger reversed, history kept), and the debt row
- * becomes principal=0 / paid=0 / interest=0 / isSettled=true with [MARKER] prefixed in notes. The original principal
- * stays in the voided origination transaction and in the DEBT_CANCEL audit entry. A zero-principal settled debt is
- * excluded by every consumer (active lists, outstanding totals, forecast, net worth).
+ * keeps its principal (reconciliation requires principal > 0 and paid <= principal) but is marked
+ * paidPrincipal=principal (outstanding = 0), interest=0, isSettled=true, with [MARKER] prefixed in notes. No debt_payments
+ * row is created, so "no payments" stays true. Outstanding 0 + settled excludes it from active lists, totals, forecast and
+ * net worth; the original amount stays in the voided origination transaction and in the DEBT_CANCEL audit entry.
  */
 object DebtCancelPolicy {
     const val MARKER = "[DIBATALKAN]"
 
-    fun isCancelled(d: DebtEntity): Boolean = d.isSettled && d.principalAmount == 0L && d.notes.startsWith(MARKER)
+    fun isCancelled(d: DebtEntity): Boolean = d.isSettled && d.notes.startsWith(MARKER)
 
     /** Reason the debt cannot be cancelled, or null. Inputs come from actual DB rows, not from UI state. */
     fun blockReason(d: DebtEntity, paymentCount: Int, otherActiveLinkedTxCount: Int): String? = when {
@@ -26,8 +27,7 @@ object DebtCancelPolicy {
     }
 
     fun cancelled(d: DebtEntity, reason: String, now: Long): DebtEntity = d.copy(
-        principalAmount = 0L,
-        paidPrincipalAmount = 0L,
+        paidPrincipalAmount = d.principalAmount,
         interestPaidOrReceived = 0L,
         isSettled = true,
         notes = (MARKER + (if (reason.isNotBlank()) " ${reason.trim()}" else "") + (if (d.notes.isNotBlank()) " | ${d.notes}" else "")),
