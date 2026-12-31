@@ -68,7 +68,8 @@ fun DebtsScreen(
     var cancelTarget by remember { mutableStateOf<DebtEntity?>(null) }
 
     val active = debts.filter { !it.isSettled }
-    val settled = debts.filter { it.isSettled }
+    val cancelled = debts.filter { com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(it) }
+    val settled = debts.filter { it.isSettled && !com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(it) }
     val totalBorrowed = active.filter { it.direction == DebtDirection.BORROWED }
         .fold(0L) { acc, d -> FinancialEngine.safeAdd(acc, d.remainingPrincipal()) }
     val totalReceivable = active.filter { it.direction == DebtDirection.LENT }
@@ -135,6 +136,19 @@ fun DebtsScreen(
                                 onPay = null,
                                 onEdit = null,
                                 onDelete = { deleteTarget = debt }
+                            )
+                        }
+                    }
+                    if (cancelled.isNotEmpty()) {
+                        item { FinoraSectionHeader(title = "Dibatalkan (${cancelled.size})") }
+                        items(cancelled, key = { it.id }) { debt ->
+                            DebtCard(
+                                debt = debt,
+                                paymentCount = 0,
+                                hideAmounts = hideAmounts,
+                                onPay = null,
+                                onEdit = null,
+                                onDelete = null
                             )
                         }
                     }
@@ -217,7 +231,7 @@ private fun DebtCard(
     hideAmounts: Boolean,
     onPay: (() -> Unit)?,
     onEdit: (() -> Unit)?,
-    onDelete: () -> Unit
+    onDelete: (() -> Unit)?
 ) {
     val colors = FinoraTheme.colors
     val remaining = debt.remainingPrincipal()
@@ -246,7 +260,7 @@ private fun DebtCard(
                 }
                 FinoraStatusBadge(
                     label = if (com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(debt)) "Dibatalkan" else if (debt.isSettled) "Lunas" else directionLabel,
-                    color = if (debt.isSettled) colors.success else if (isBorrowed) colors.expense else colors.income,
+                    color = if (com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(debt)) colors.onSurfaceVariant else if (debt.isSettled) colors.success else if (isBorrowed) colors.expense else colors.income,
                     icon = if (isBorrowed) Icons.Rounded.TrendingDown else Icons.Rounded.TrendingUp
                 )
             }
@@ -273,7 +287,9 @@ private fun DebtCard(
                 if (onEdit != null) {
                     OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f)) { Text("Ubah") }
                 }
-                TextButton(onClick = onDelete) { Text("Hapus", color = colors.error) }
+                if (onDelete != null) {
+                    TextButton(onClick = onDelete) { Text("Hapus", color = colors.error) }
+                }
             }
         }
     }

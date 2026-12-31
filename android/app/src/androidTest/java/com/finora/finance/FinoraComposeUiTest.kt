@@ -351,7 +351,9 @@ class FinoraComposeUiTest {
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
             val st = vm.settingsState.value
             throw AssertionError(
-                "wait[$label] timeout: settings(isLoaded=${st.isLoaded}, phase=${st.phase}) head=${vm.pendingNotificationAction.value?.token} " +
+                "wait[$label] timeout: settings(isLoaded=${st.isLoaded}, phase=${st.phase}) head=${vm.pendingNotificationAction.value?.token} headErr=${vm.pendingNotificationAction.value?.lastError} " +
+                    "activeCtx=${vm.activeNotificationContext.value?.targetId} storeCtx=${app.notificationActionStore.getActiveRecordPaymentContext()?.targetId} " +
+                    "navTarget=${vm.pendingNavTarget.value} persistErr=${vm.notificationPersistenceError.value} bannerNodes=${composeRule.onAllNodesWithTag("tx_notification_context_banner").fetchSemanticsNodes().size} " +
                     "completed=${token?.let { app.notificationActionStore.isCompleted(it) }} storePending=${app.notificationActionStore.getPendingActions().map { it.token.takeLast(8) }} " +
                     "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size}",
                 e
@@ -447,9 +449,11 @@ class FinoraComposeUiTest {
             composeRule.runOnUiThread {
                 composeRule.activity.dispatchLaunchIntent(recordIntent)
             }
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            val recordDispatchedAt = android.os.SystemClock.elapsedRealtime()
+            waitWithDump("record-banner", 5_000L, app, null) {
                 composeRule.onAllNodesWithTag("tx_notification_context_banner").fetchSemanticsNodes().isNotEmpty()
             }
+            android.util.Log.i("FinoraFlake", "record-banner latency ms=" + (android.os.SystemClock.elapsedRealtime() - recordDispatchedAt))
             composeRule.onNodeWithText("Catat Pembayaran (DEBT · debt-99)").assertIsDisplayed()
 
             composeRule.activityRule.scenario.recreate()

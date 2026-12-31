@@ -2306,3 +2306,8 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 - Tes baru: JVM (`LinkedVoidTest`, total 46 lulus di harness lokal), instrumentation (4 tes; belum dijalankan lokal — hanya CI yang dapat menjalankannya).
 - Flake `testNotificationActions...`: tidak dapat direproduksi lokal; diagnostik ditambahkan. Status OPEN.
 - Titik terakhir: commit + satu push terotorisasi, lalu baca hasil CI.
+
+## 2026-12-31 (lanjutan) — hasil CI 87bb402 dan perubahan lokal berikutnya
+- CI 87bb402: 56/57 instrumentation; Cancel Debt & backup/restore VOID PASS. Sisa 1 kegagalan: banner konteks catat-pembayaran, FinoraComposeUiTest.kt:450 (selalu tes & baris yang sama pada 4 kejadian berbeda).
+- Lokal (belum push): bagian "Dibatalkan" di DebtsScreen, dump state + latensi banner pada wait record-banner, tes idempoten backup/restore berulang.
+- Titik terakhir: menunggu otorisasi push untuk commit lokal berikutnya.

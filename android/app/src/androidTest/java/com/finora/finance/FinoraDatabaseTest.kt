@@ -1428,4 +1428,28 @@ class FinoraDatabaseTest {
         assertEquals(balance - 200_000L, repo.computeAccountBalanceSql(acc.id))
         assertTrue(runCatching { repo.unvoidTransaction(dp.principalTransactionId!!) }.isFailure)
     }
+
+    @Test
+    fun testRepeatedBackupRestoreIsIdempotentForVoidedAndCancelledData() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val cancelled = repo.createDebt(DebtDirection.LENT, "Batal", 300_000L, acc.id)
+        repo.cancelDebt(cancelled.id)
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)
+        val dp = repo.recordDebtPayment(debt.id, principalPayment = 100_000L, interestPayment = 0L, accountId = acc.id)
+        repo.voidTransaction(dp.principalTransactionId!!)
+        fun snapshot() = Triple(
+            repo.computeAccountBalanceSql(acc.id),
+            db.dao().getAllTransactions().map { it.id to it.status }.sortedBy { it.first },
+            db.dao().getAllDebts().map { Triple(it.id, it.paidPrincipalAmount, it.isSettled) }.sortedBy { it.first }
+        )
+        val first = snapshot()
+        repeat(3) {
+            val exported = repo.exportBackupEnvelope("BackupPass#1")
+            assertTrue(repo.restoreBackupEnvelope(exported.envelopeJson, "BackupPass#1", confirmReplaceExisting = true).isSuccess)
+            assertEquals(first, snapshot())
+            assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        }
+        assertEquals(1, db.dao().getTransactionsForDebt(debt.id).count { it.status == TransactionStatus.VOIDED })
+        assertEquals(1, db.dao().getTransactionsForDebt(cancelled.id).size)       // no duplicate origination/reversal
+    }
 }

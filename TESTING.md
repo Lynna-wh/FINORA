@@ -54,11 +54,13 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 
 **Baseline terverifikasi (commit 804327c, run 52740268921):** assembleDebug PASS · lintDebug PASS · JVM 148/148 · instrumentation API 35 53/53 · repeat-run: FLAG_SECURE tunggal 40/40, kelas `FinoraComposeUiTest` 9/10 (lihat flake di bawah).
 
-**Commit berikutnya (Cancel Debt, regresi backup/restore VOID, diagnostik flake):** menambah 3 tes JVM (`LinkedVoidTest`) dan 4 tes instrumentation (`testCancelDebt*`, `testBackupRestorePreservesCancelledDebtAndVoidedLinkedTransactions`). Hasil CI-nya TIDAK ditulis di berkas ini (berkas ini ikut commit yang diuji); angka akhir ada di laporan audit ZIP final dan pada run CI commit tersebut. Status sampai CI membuktikan: NOT VERIFIED.
+**Commit 87bb402 (run 52956038297):** build PASS · JVM 151/151 · API 35 instrumentation 56/57 (FAIL: 1) — Cancel Debt (4 tes) dan backup/restore VOID tertaut PASS; satu-satunya kegagalan `testNotificationActionsAndRecordPaymentContextDrain...` di FinoraComposeUiTest.kt:450. Repeat: FLAG_SECURE tunggal 40/40, kelas penuh 9/10. APK CI 87bb402 sha256 415a60e9855cd87b15f62edac5536a5f7abf605b238f89b5997ffe92ee9bb0a5 (audit statis lihat laporan).
+
+**Perubahan lokal setelah 87bb402 (belum di-push, belum di-CI):** bagian UI "Dibatalkan" terpisah dari "Lunas", diagnostik flake (dump state + latensi banner), tes `testRepeatedBackupRestoreIsIdempotent...`. Status: NOT VERIFIED.
 
 ### Flake `FinoraComposeUiTest`
 - Penyebab terbukti (state dump CI): race setup test — activity diluncurkan sebelum `@Before` mengosongkan DB → VM berhenti di `SETTINGS_DATABASE_ERROR`. Diperbaiki di setup test (assertion tidak berubah): kelas penuh 4/10 gagal → 0/10 (fed559a).
-- Sisa: 1/10 kegagalan pada `testNotificationActionsAndRecordPaymentContextDrain...` (804327c) dengan penyebab belum teridentifikasi; tidak dapat direproduksi lokal (tanpa emulator). Diagnostik `waitWithDump` ditambahkan (kondisi & timeout tidak berubah) agar kegagalan berikutnya melaporkan keadaan VM/store. Jangan dianggap diperbaiki sampai pengulangan CI bersih dan penyebab diketahui.
+- Sisa (juga gagal pada suite penuh 87bb402): 1/10 kegagalan pada `testNotificationActionsAndRecordPaymentContextDrain...` (804327c) dengan penyebab belum teridentifikasi; tidak dapat direproduksi lokal (tanpa emulator). Diagnostik `waitWithDump` ditambahkan (kondisi & timeout tidak berubah) agar kegagalan berikutnya melaporkan keadaan VM/store. Jangan dianggap diperbaiki sampai pengulangan CI bersih dan penyebab diketahui.
 
 ### Batasan lingkungan
 - APK diaudit statis di dalam CI (artefak tidak dapat diunduh dari lingkungan kerja); keberadaan class di DEX bukan bukti perilaku runtime.
