@@ -50,9 +50,15 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 | **M01–M21** | Implemented and verified (Vite build, `tsc --noEmit`, 19/19 Vitest) | Implemented (menunggu kompilasi Gradle & Android SDK lokal) |
 | **M22 & M23** | Simulator web interaktif berlabel eksplisit (terverifikasi TS & UI) | Kode Jetpack Glance A–E & `NotificationActionReceiver` tertulis; eksekusi OS/Launcher Android *Blocked by missing Android SDK/Emulator* |
 
-## Hasil verifikasi CI — branch `verify/anchor-void-snooze` (commit b2967dd, 2026-12-30)
+## Hasil verifikasi CI — branch `verify/anchor-void-snooze`
 
-- `assembleDebug`: PASS · `lintDebug`: PASS · JVM unit test: 148/148 PASS · Instrumentation API 35 (emulator): 53/53 PASS (termasuk `testMigration3To4BackfillsAnchorAndPreservesRows` dan tiga tes VOID tertaut utang/tabungan/tagihan).
-- Run: https://github.com/Lynna-wh/FINORA/actions/runs/52724761074
-- Catatan: satu eksekusi sebelumnya menampilkan timeout Compose pada `testScreenshotPrivacySettingControlsWindowFlagSecure` (setup `resetAppDatabase`); lulus pada eksekusi berikutnya tanpa perubahan kode terkait. Dicatat sebagai flake emulator yang belum terbukti akar masalahnya.
-- APK hasil CI tersedia sebagai artefak GitHub, tetapi belum diperiksa isinya (unduhan artefak diblokir dari lingkungan kerja ini).
+**Baseline terverifikasi (commit 804327c, run 52740268921):** assembleDebug PASS · lintDebug PASS · JVM 148/148 · instrumentation API 35 53/53 · repeat-run: FLAG_SECURE tunggal 40/40, kelas `FinoraComposeUiTest` 9/10 (lihat flake di bawah).
+
+**Commit berikutnya (Cancel Debt, regresi backup/restore VOID, diagnostik flake):** menambah 3 tes JVM (`LinkedVoidTest`) dan 4 tes instrumentation (`testCancelDebt*`, `testBackupRestorePreservesCancelledDebtAndVoidedLinkedTransactions`). Hasil CI-nya TIDAK ditulis di berkas ini (berkas ini ikut commit yang diuji); angka akhir ada di laporan audit ZIP final dan pada run CI commit tersebut. Status sampai CI membuktikan: NOT VERIFIED.
+
+### Flake `FinoraComposeUiTest`
+- Penyebab terbukti (state dump CI): race setup test — activity diluncurkan sebelum `@Before` mengosongkan DB → VM berhenti di `SETTINGS_DATABASE_ERROR`. Diperbaiki di setup test (assertion tidak berubah): kelas penuh 4/10 gagal → 0/10 (fed559a).
+- Sisa: 1/10 kegagalan pada `testNotificationActionsAndRecordPaymentContextDrain...` (804327c) dengan penyebab belum teridentifikasi; tidak dapat direproduksi lokal (tanpa emulator). Diagnostik `waitWithDump` ditambahkan (kondisi & timeout tidak berubah) agar kegagalan berikutnya melaporkan keadaan VM/store. Jangan dianggap diperbaiki sampai pengulangan CI bersih dan penyebab diketahui.
+
+### Batasan lingkungan
+- APK diaudit statis di dalam CI (artefak tidak dapat diunduh dari lingkungan kerja); keberadaan class di DEX bukan bukti perilaku runtime.

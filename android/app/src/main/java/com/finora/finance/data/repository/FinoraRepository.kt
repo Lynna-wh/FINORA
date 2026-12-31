@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.finora.finance.data.local.*
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.engine.DebtCancelPolicy
 import com.finora.finance.domain.engine.VoidPolicy
 import com.finora.finance.domain.model.*
 import com.finora.finance.notification.NotificationActionIdempotency
@@ -615,6 +616,36 @@ class FinoraRepository(
         }
         notifyDataMutated()
         return updated
+    }
+
+    /**
+     * Cancel Debt (only when the debt has no payments at all). Atomic: origination tx void + debt row update + audit.
+     * Any rejection (including the account overdraft guard of the void) rolls everything back. Repeat calls are rejected.
+     */
+    suspend fun cancelDebt(debtId: String, reason: String = "") {
+        db.withTransaction {
+            val debt = requireNotNull(dao.getDebtById(debtId)) { "Data utang/piutang tidak ditemukan." }
+            val linked = dao.getTransactionsForDebt(debtId)
+            val originationKey = "debtinit:$debtId"
+            val others = linked.count { it.postingKey != originationKey && FinancialEngine.isActive(it) }
+            DebtCancelPolicy.blockReason(debt, dao.countDebtPaymentsForDebt(debtId), others)?.let { error(it) }
+            val origination = linked.firstOrNull { it.postingKey == originationKey && FinancialEngine.isActive(it) }
+            if (origination != null) {
+                voidTransaction(origination.id, "Batalkan utang: ${debt.counterpartyName}", allowUnlockReconciled = false, allowDebtOrigination = true)
+            }
+            val now = System.currentTimeMillis()
+            dao.upsertDebt(DebtCancelPolicy.cancelled(debt, reason, now))
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    id = "aud-${UUID.randomUUID().toString().take(8)}",
+                    action = "DEBT_CANCEL",
+                    entityId = debtId,
+                    summary = "Batalkan utang ${debt.counterpartyName} pokok semula ${debt.principalAmount}" + if (reason.isNotBlank()) ": $reason" else "",
+                    timestamp = now
+                )
+            )
+        }
+        notifyDataMutated()
     }
 
     suspend fun deleteDebtIfUnused(debtId: String) {
@@ -1494,10 +1525,10 @@ class FinoraRepository(
         }
     }
 
-    suspend fun voidTransaction(txId: String, reason: String = "", allowUnlockReconciled: Boolean = false) {
+    suspend fun voidTransaction(txId: String, reason: String = "", allowUnlockReconciled: Boolean = false, allowDebtOrigination: Boolean = false) {
         db.withTransaction {
             val existing = requireNotNull(dao.getTransactionById(txId)) { "Transaksi tidak ditemukan." }
-            VoidPolicy.voidBlockReason(existing)?.let { error(it) }
+            VoidPolicy.voidBlockReason(existing, allowDebtOrigination)?.let { error(it) }
             if (existing.status == TransactionStatus.RECONCILED && !allowUnlockReconciled) {
                 error("Transaksi terkonsiliasi harus dibuka kunci terlebih dahulu.")
             }

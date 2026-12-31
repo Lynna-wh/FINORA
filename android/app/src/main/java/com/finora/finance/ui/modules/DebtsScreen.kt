@@ -58,12 +58,14 @@ fun DebtsScreen(
     ) -> Unit,
     onUpdatePlan: (debtId: String, rateBps: Long, minPayment: Long?, priority: Int, dueMillis: Long?, notes: String) -> Unit,
     onDeleteDebt: (String) -> Unit,
+    onCancelDebt: (String) -> Unit,
     onDismissOperation: () -> Unit
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var paymentTarget by remember { mutableStateOf<DebtEntity?>(null) }
     var editTarget by remember { mutableStateOf<DebtEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<DebtEntity?>(null) }
+    var cancelTarget by remember { mutableStateOf<DebtEntity?>(null) }
 
     val active = debts.filter { !it.isSettled }
     val settled = debts.filter { it.isSettled }
@@ -119,7 +121,7 @@ fun DebtsScreen(
                                 hideAmounts = hideAmounts,
                                 onPay = { paymentTarget = debt },
                                 onEdit = { editTarget = debt },
-                                onDelete = { deleteTarget = debt }
+                                onDelete = { cancelTarget = debt }
                             )
                         }
                     }
@@ -172,6 +174,21 @@ fun DebtsScreen(
                 onUpdatePlan(debt.id, rateBps, minPay, priority, dueMillis, notes)
                 editTarget = null
             }
+        )
+    }
+
+    cancelTarget?.let { debt ->
+        FinoraConfirmDialog(
+            title = "Batalkan Utang",
+            message = "Batalkan '${debt.counterpartyName}'? Transaksi awal akan di-void (saldo dikembalikan, riwayat tetap tersimpan). " +
+                "Hanya bisa jika belum ada pembayaran sama sekali; utang yang sudah memiliki riwayat pembayaran ditolak.",
+            confirmLabel = "Batalkan Utang",
+            isDestructive = true,
+            onConfirm = {
+                onCancelDebt(debt.id)
+                cancelTarget = null
+            },
+            onDismiss = { cancelTarget = null }
         )
     }
 
@@ -228,7 +245,7 @@ private fun DebtCard(
                     )
                 }
                 FinoraStatusBadge(
-                    label = if (debt.isSettled) "Lunas" else directionLabel,
+                    label = if (com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(debt)) "Dibatalkan" else if (debt.isSettled) "Lunas" else directionLabel,
                     color = if (debt.isSettled) colors.success else if (isBorrowed) colors.expense else colors.income,
                     icon = if (isBorrowed) Icons.Rounded.TrendingDown else Icons.Rounded.TrendingUp
                 )

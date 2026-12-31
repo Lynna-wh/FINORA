@@ -145,4 +145,32 @@ class LinkedVoidTest {
         assertEquals("2027-01", VoidPolicy.cycleKeyOf(tx(TransactionType.EXPENSE, 1L).copy(subscriptionBillId = "s1", postingKey = "sub:s1:2027-01:r2")))
         assertNull(VoidPolicy.cycleKeyOf(tx(TransactionType.EXPENSE, 1L)))
     }
+
+    // ---- Cancel Debt policy ----
+    @Test fun cancelDebtPolicyAcceptsOnlyUnpaidActiveDebt() {
+        val d = debt(paid = 0L, interest = 0L)
+        assertNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(d, 0, 0))
+        assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(d, 1, 0))
+        assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(d, 3, 0))
+        assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(d, 0, 1))
+        assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(debt(paid = 10L, interest = 0L), 0, 0))
+        assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(debt(paid = 10L), 1, 0)!!.contains("riwayat pembayaran"))
+    }
+
+    @Test fun cancelledDebtHasZeroOutstandingIsSettledAndCannotBeCancelledAgain() {
+        val p = com.finora.finance.domain.engine.DebtCancelPolicy
+        val c = p.cancelled(debt(paid = 0L, interest = 0L), "salah catat", 5L)
+        assertTrue(p.isCancelled(c)); assertEquals(0L, c.principalAmount - c.paidPrincipalAmount); assertTrue(c.isSettled)
+        assertTrue(c.notes.startsWith(p.MARKER)); assertTrue(c.notes.contains("salah catat"))
+        assertNotNull(p.blockReason(c, 0, 0))
+        assertFalse(p.isCancelled(debt()))
+    }
+
+    @Test fun originationVoidAllowedOnlyWithExplicitFlagAndNeverUnvoidable() {
+        val o = tx(TransactionType.DEBT_BORROW, 500L)
+        assertNotNull(VoidPolicy.voidBlockReason(o))
+        assertNull(VoidPolicy.voidBlockReason(o, allowDebtOrigination = true))
+        val voided = o.copy(status = TransactionStatus.VOIDED)
+        assertNotNull(VoidPolicy.unvoidBlockReason(voided, null, 0L, false, true))
+    }
 }

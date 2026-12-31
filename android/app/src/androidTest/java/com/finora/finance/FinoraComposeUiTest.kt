@@ -343,6 +343,22 @@ class FinoraComposeUiTest {
         }
     }
 
+    /** Same wait as composeRule.waitUntil (same timeout/condition); on timeout adds a state dump to the failure. */
+    private fun waitWithDump(label: String, timeoutMillis: Long, app: FinoraApp, token: String?, condition: () -> Boolean) {
+        try {
+            composeRule.waitUntil(timeoutMillis = timeoutMillis, condition = condition)
+        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+            val st = vm.settingsState.value
+            throw AssertionError(
+                "wait[$label] timeout: settings(isLoaded=${st.isLoaded}, phase=${st.phase}) head=${vm.pendingNotificationAction.value?.token} " +
+                    "completed=${token?.let { app.notificationActionStore.isCompleted(it) }} storePending=${app.notificationActionStore.getPendingActions().map { it.token.takeLast(8) }} " +
+                    "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size}",
+                e
+            )
+        }
+    }
+
     @Test
     fun testNotificationActionsAndRecordPaymentContextDrainAndSurviveProcessDeathWithoutPinLock() {
         val app = composeRule.activity.application as FinoraApp
@@ -369,7 +385,7 @@ class FinoraComposeUiTest {
                 app.repository.updateSettings { it.copy(pinEnabled = true, biometricEnabled = true) }
             }
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
-            composeRule.waitUntil(timeoutMillis = 15_000L) {
+            waitWithDump("settings", 15_000L, app, null) {
                 vm.settingsState.value.isLoaded &&
                     vm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
             }
@@ -390,14 +406,14 @@ class FinoraComposeUiTest {
                 putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 7001)
             }
             composeRule.activityRule.scenario.onActivity { it.onNewIntent(makePayIntent()) }
-            composeRule.waitUntil(timeoutMillis = 10_000L) {
+            waitWithDump("subs-screen", 10_000L, app, payTok) {
                 composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().isNotEmpty()
             }
 
             composeRule.runOnUiThread {
                 composeRule.activity.dispatchLaunchIntent(makePayIntent())
             }
-            composeRule.waitUntil(timeoutMillis = 15_000L) {
+            waitWithDump("pay-completed", 15_000L, app, payTok) {
                 app.notificationActionStore.isCompleted(payTok) &&
                     composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().isNotEmpty()
             }

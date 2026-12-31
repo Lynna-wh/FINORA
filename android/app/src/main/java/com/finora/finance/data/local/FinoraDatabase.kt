@@ -223,6 +223,9 @@ interface FinoraDao {
     @Query("SELECT * FROM debt_payments")
     suspend fun getAllDebtPayments(): List<DebtPaymentEntity>
 
+    @Query("SELECT * FROM transactions WHERE debtId = :debtId")
+    suspend fun getTransactionsForDebt(debtId: String): List<TransactionEntity>
+
     @Query("SELECT COUNT(*) FROM debt_payments WHERE debtId = :debtId")
     suspend fun countDebtPaymentsForDebt(debtId: String): Int
 

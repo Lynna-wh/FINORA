@@ -1326,4 +1326,105 @@ class FinoraDatabaseTest {
         assertNotEquals(paid.id, repaid.id)
         assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
     }
+
+    // ---- Cancel Debt (option 2) ----
+    private suspend fun outstandingActive(): Long = db.dao().getAllDebts()
+        .filter { !it.isSettled }.sumOf { (it.principalAmount - it.paidPrincipalAmount).coerceAtLeast(0L) }
+
+    @Test
+    fun testCancelDebtWithoutPaymentsVoidsOriginationKeepsHistoryAndIsIdempotent() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val other = repo.createAccount("Dompet", AccountType.CASH, 77_000L)
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)
+        assertEquals(1_500_000L, repo.computeAccountBalanceSql(acc.id))
+        val txCountBefore = db.dao().getAllTransactions().size
+
+        repo.cancelDebt(debt.id, "salah catat")
+
+        assertEquals(1_000_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(77_000L, repo.computeAccountBalanceSql(other.id))               // unrelated account untouched
+        assertEquals(txCountBefore, db.dao().getAllTransactions().size)               // nothing physically deleted
+        val init = db.dao().getTransactionsForDebt(debt.id).single()
+        assertEquals(TransactionStatus.VOIDED, init.status)
+        val d = db.dao().getDebtById(debt.id)!!
+        assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(d))
+        assertEquals(0L, outstandingActive())
+        assertTrue(db.dao().getAllAuditLogs().any { it.action == "DEBT_CANCEL" && it.entityId == debt.id && it.summary.contains("500000") })
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+
+        assertTrue(runCatching { repo.cancelDebt(debt.id) }.isFailure)                 // repeat: rejected, no extra effect
+        assertEquals(1_000_000L, repo.computeAccountBalanceSql(acc.id))
+        assertEquals(1, db.dao().getAllAuditLogs().count { it.action == "DEBT_CANCEL" })
+        assertTrue(runCatching { repo.unvoidTransaction(init.id) }.isFailure)          // cancelled origination cannot be resurrected
+        assertTrue(runCatching { repo.voidTransaction(init.id) }.isFailure)
+    }
+
+    @Test
+    fun testCancelDebtRejectedWhenAnyPaymentExists() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val one = repo.createDebt(DebtDirection.BORROWED, "Satu", 500_000L, acc.id)
+        repo.recordDebtPayment(one.id, principalPayment = 100_000L, interestPayment = 0L, accountId = acc.id)
+        val many = repo.createDebt(DebtDirection.BORROWED, "Banyak", 400_000L, acc.id)
+        repo.recordDebtPayment(many.id, principalPayment = 50_000L, interestPayment = 0L, accountId = acc.id)
+        repo.recordDebtPayment(many.id, principalPayment = 10_000L, interestPayment = 5_000L, accountId = acc.id)
+        val before = repo.computeAccountBalanceSql(acc.id)
+        for (id in listOf(one.id, many.id)) {
+            val err = runCatching { repo.cancelDebt(id) }.exceptionOrNull()
+            assertNotNull(err)
+            assertTrue(err!!.message!!.contains("riwayat pembayaran"))
+            assertFalse(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(db.dao().getDebtById(id)!!))
+        }
+        assertEquals(before, repo.computeAccountBalanceSql(acc.id))
+        assertTrue(db.dao().getAllTransactions().none { it.status == TransactionStatus.VOIDED })
+    }
+
+    @Test
+    fun testCancelDebtIsAtomicWhenVoidWouldOverdrawAccount() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 0L)
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)     // +500k
+        val now = System.currentTimeMillis()
+        repo.recordTransaction(TransactionEntity("tx-spend", TransactionType.EXPENSE, TransactionStatus.POSTED, 400_000L, accountId = acc.id,
+            description = "Belanja", dateMillis = now, postingKey = "spend-1", createdAt = now, updatedAt = now))
+        val auditBefore = db.dao().getAllAuditLogs().size
+        assertTrue(runCatching { repo.cancelDebt(debt.id) }.isFailure)                    // would leave -400k -> guard rejects
+        assertEquals(100_000L, repo.computeAccountBalanceSql(acc.id))
+        val d = db.dao().getDebtById(debt.id)!!
+        assertFalse(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(d))
+        assertEquals(500_000L, d.principalAmount)
+        assertEquals(TransactionStatus.POSTED, db.dao().getTransactionsForDebt(debt.id).single().status)
+        assertEquals(auditBefore, db.dao().getAllAuditLogs().size)                        // nothing partially written
+    }
+
+    @Test
+    fun testBackupRestorePreservesCancelledDebtAndVoidedLinkedTransactions() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val cancelled = repo.createDebt(DebtDirection.BORROWED, "Batal", 300_000L, acc.id)
+        repo.cancelDebt(cancelled.id, "uji")
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)
+        val dp = repo.recordDebtPayment(debt.id, principalPayment = 200_000L, interestPayment = 0L, accountId = acc.id)
+        repo.voidTransaction(dp.principalTransactionId!!, "uji")
+        val balance = repo.computeAccountBalanceSql(acc.id)
+        val ledgerBefore = db.dao().getAllLedgerEntries().map { Triple(it.transactionId, it.isReversed, it.reversedByTxId) }.sortedBy { it.first + it.second }
+        val auditBefore = db.dao().getAllAuditLogs().map { it.action }.toSet()
+
+        val exported = repo.exportBackupEnvelope("BackupPass#1")
+        val restored = repo.restoreBackupEnvelope(exported.envelopeJson, "BackupPass#1", confirmReplaceExisting = true)
+        assertTrue(restored.isSuccess)
+
+        assertEquals(balance, repo.computeAccountBalanceSql(acc.id))
+        assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(db.dao().getDebtById(cancelled.id)!!))
+        assertEquals(0L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+        assertEquals(TransactionStatus.VOIDED, db.dao().getTransactionById(dp.principalTransactionId!!)!!.status)
+        assertEquals(ledgerBefore, db.dao().getAllLedgerEntries().map { Triple(it.transactionId, it.isReversed, it.reversedByTxId) }.sortedBy { it.first + it.second })
+        assertTrue(db.dao().getAllAuditLogs().map { it.action }.containsAll(auditBefore.filter { it == "TX_VOID" || it == "DEBT_CANCEL" }))
+        assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+
+        // no second reversal after restore; unvoid restores exactly once
+        assertTrue(runCatching { repo.voidTransaction(dp.principalTransactionId!!) }.isFailure)
+        assertEquals(0L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+        repo.unvoidTransaction(dp.principalTransactionId!!)
+        assertEquals(200_000L, db.dao().getDebtById(debt.id)!!.paidPrincipalAmount)
+        assertEquals(balance - 200_000L, repo.computeAccountBalanceSql(acc.id))
+        assertTrue(runCatching { repo.unvoidTransaction(dp.principalTransactionId!!) }.isFailure)
+    }
 }

@@ -22,11 +22,11 @@ object VoidPolicy {
     fun cascadeMarker(parentId: String): String = "voidcascade-$parentId"
 
     /** Why [tx] cannot be voided, or null when it can. Linked debt/goal/subscription state is reversed by the Linked* functions below. */
-    fun voidBlockReason(tx: TransactionEntity): String? = when {
+    fun voidBlockReason(tx: TransactionEntity, allowDebtOrigination: Boolean = false): String? = when {
         tx.status == TransactionStatus.VOIDED -> "Transaksi sudah dibatalkan (void)."
         tx.status == TransactionStatus.REVERSED -> "Transaksi sudah dibalik (reversed)."
-        tx.type == TransactionType.DEBT_BORROW || tx.type == TransactionType.DEBT_LEND ->
-            "Transaksi pencairan awal utang/piutang tidak dapat di-void; batalkan pembayarannya atau hapus catatan utang."
+        !allowDebtOrigination && (tx.type == TransactionType.DEBT_BORROW || tx.type == TransactionType.DEBT_LEND) ->
+            "Transaksi pencairan awal utang/piutang tidak dapat di-void langsung; gunakan Batalkan Utang pada detail utang (hanya jika belum ada pembayaran)."
         else -> null
     }
 
@@ -57,6 +57,8 @@ object VoidPolicy {
         hasRestorableLedger: Boolean
     ): String? {
         if (tx.status != TransactionStatus.VOIDED) return "Hanya transaksi berstatus VOID yang dapat dipulihkan."
+        if (tx.type == TransactionType.DEBT_BORROW || tx.type == TransactionType.DEBT_LEND)
+            return "Utang yang dibatalkan tidak dapat dipulihkan; catat ulang utang tersebut."
         if (!hasRestorableLedger) return "Jurnal transaksi tidak dapat dipulihkan secara konsisten."
         if (activeDuplicatePostingKey) return "Transaksi aktif lain dengan kunci posting yang sama sudah ada."
         if (tx.type == TransactionType.REFUND) {

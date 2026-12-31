@@ -1294,6 +1294,14 @@ class FinoraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun cancelDebtAction(debtId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutationExecutor.execute("Batalkan Utang", "Utang dibatalkan; saldo awal dibalik dan riwayat tetap tersimpan.") {
+                repo.cancelDebt(debtId)
+            }
+        }
+    }
+
     fun deleteDebtAction(debtId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             mutationExecutor.execute("Hapus Utang", "Catatan utang dihapus.") {
@@ -1998,6 +2006,7 @@ fun FinoraRoot(
                         vm.updateDebtPlanMetadataAction(debtId, rateBps, minPay, priority, due, notes)
                     },
                     onDeleteDebt = { vm.deleteDebtAction(it) },
+                    onCancelDebt = { vm.cancelDebtAction(it) },
                     onDismissOperation = vm::clearOperationState
                 )
             }

@@ -2294,3 +2294,15 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 **Bukti:** harness JVM murni (kompiler Kotlin 2.0.21 + stub anotasi Room, JUnit 4.13.2) terhadap sumber `ff2dc4d` + perubahan di atas: `RecurrenceForecastBoundaryTest` 6 + `Stage3ModulesUnitTest` 11 = **17/17 lulus**. Tes XLSX (28), repository, UI, dan sisanya **tidak dapat dijalankan** di sini. Ini **bukan** pengganti `gradlew`.
 
 **Keputusan produk menunggu persetujuan:** lihat `PRODUCT_DECISIONS.md` pada paket review (skema jangkar rekurensi; semantik hapus transaksi; identitas siklus saat snooze).
+
+## 2026-12-30 — Verifikasi CI, audit APK, investigasi flake UI (branch verify/anchor-void-snooze, HEAD 804327c)
+- CI run 52740268921 (804327c): build, lint, JVM 148/148, instrumentation API 35 53/53 PASS. APK CI app-debug.apk sha256 d52dcd71304452d5b2348039d6721e6134dcdb35d5247946782041a8e8dcb6a6 diaudit statis (DEX/manifest) di CI: tidak ada implementasi PIN/biometrik aktif.
+- Flake FinoraComposeUiTest: akar masalah = race setup test (activity diluncurkan sebelum @Before mengosongkan DB → VM berhenti di SETTINGS_DATABASE_ERROR). Perbaikan di test setup (retry startup). Hasil ulang kelas penuh: 4/10 gagal sebelum, 0/10 (fed559a), 1/10 (804327c, kegagalan lain di badan test `testNotificationActionsAndRecordPaymentContextDrain...`, penyebab belum didiagnosis).
+- Analisis VOID: lihat evidence/VOID_PRODUCT_ANALYSIS.md — keputusan produk tertunda untuk pembatalan utang salah-catat.
+- Titik terakhir: menunggu persetujuan push untuk diagnosa lanjutan flake sisa; tidak ada push/merge lanjutan dilakukan.
+
+## 2026-12-31 — Cancel Debt, regresi backup/restore VOID, diagnostik flake (belum di-CI saat ditulis)
+- Implementasi: `DebtCancelPolicy`, `FinoraRepository.cancelDebt`, `voidTransaction(allowDebtOrigination)`, UI "Batalkan Utang" (DebtsScreen) + `cancelDebtAction`. Unvoid origination ditolak.
+- Tes baru: JVM (`LinkedVoidTest`, total 46 lulus di harness lokal), instrumentation (4 tes; belum dijalankan lokal — hanya CI yang dapat menjalankannya).
+- Flake `testNotificationActions...`: tidak dapat direproduksi lokal; diagnostik ditambahkan. Status OPEN.
+- Titik terakhir: commit + satu push terotorisasi, lalu baca hasil CI.
