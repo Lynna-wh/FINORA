@@ -29,6 +29,9 @@
   - Pada pratinjau web, penyimpanan IndexedDB menggunakan isolasi *origin* browser (tidak dienkripsi di level IndexedDB), sementara berkas ekspor cadangan terenkripsi memakai WebCrypto `AES-256-GCM` yang diuji oleh suite Vitest.
   - Pada Android native tidak ada lagi `EncryptedSharedPreferences` (dihapus bersama PIN); enkripsi SQLite tingkat berkas penuh memerlukan integrasi dan pengujian dependensi natif saat build Gradle lokal sehingga tidak diklaim aktif sebelum terverifikasi di runtime Android.
 
+### Integritas status utang batal pada cadangan
+Restore menolak (sebelum mengubah data apa pun) cadangan yang memuat `[DIBATALKAN]` pada utang yang bukan bentuk utang batal buatan aplikasi, agar catatan/cadangan palsu tidak dapat menyamarkan utang biasa sebagai batal. Enkripsi AES-256-GCM/PBKDF2/SHA-256 tidak berubah. Belum diverifikasi runtime/CI.
+
 ## 3. Nol Transmisi Eksternal
 
 - `AndroidManifest.xml` tidak mendeklarasikan izin `INTERNET`.

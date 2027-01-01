@@ -1464,4 +1464,48 @@ class FinoraDatabaseTest {
         val after = db.dao().getDebtById(d.id)!!
         assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(after))
     }
+
+    private suspend fun forgedRestore(from: String, to: String): Result<*> {
+        val exported = repo.exportBackupEnvelope(null)
+        val payload = com.finora.finance.security.BackupCryptoManager.validateAndDecrypt(exported.envelopeJson, null).getOrThrow()
+        val forged = payload.replace("\"notes\":\"$from\"", "\"notes\":\"$to\"")
+        assertTrue("forgery must change the payload", forged != payload)
+        return repo.restoreBackupEnvelope(com.finora.finance.security.BackupCryptoManager.createEnvelope(forged, null), null, confirmReplaceExisting = true)
+    }
+
+    @Test
+    fun testRestoreRejectsForgedCancelMarkerOnSettledDebtAtomically() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id, notes = "catatan-asli")
+        repo.recordDebtPayment(debt.id, principalPayment = 500_000L, interestPayment = 0L, accountId = acc.id)
+        val before = Triple(repo.computeAccountBalanceSql(acc.id), db.dao().getAllTransactions().map { it.id to it.status }.sortedBy { it.first }, db.dao().getAllDebts())
+        assertTrue(forgedRestore("catatan-asli", "[DIBATALKAN] palsu").isFailure)
+        // restore is atomic: nothing changed, the ordinary paid debt is still "Lunas", not cancelled
+        assertEquals(before, Triple(repo.computeAccountBalanceSql(acc.id), db.dao().getAllTransactions().map { it.id to it.status }.sortedBy { it.first }, db.dao().getAllDebts()))
+        val after = db.dao().getDebtById(debt.id)!!
+        assertTrue(after.isSettled)
+        assertTrue(!com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(after))
+    }
+
+    @Test
+    fun testRestoreRejectsMarkerOnActiveDebtAndKeepsLegitCancelledMarkerAcrossRepeatedRestore() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        val active = repo.createDebt(DebtDirection.LENT, "Aktif", 100_000L, acc.id, notes = "aktif-asli")
+        val cancelled = repo.createDebt(DebtDirection.LENT, "Batal", 300_000L, acc.id)
+        repo.cancelDebt(cancelled.id, "salah catat")
+        assertTrue(forgedRestore("aktif-asli", "[DIBATALKAN] aktif").isFailure)
+        assertEquals("aktif-asli", db.dao().getDebtById(active.id)!!.notes)
+        val notesBefore = db.dao().getDebtById(cancelled.id)!!.notes
+        val balance = repo.computeAccountBalanceSql(acc.id)
+        repeat(2) {
+            val exported = repo.exportBackupEnvelope("BackupPass#1")
+            assertTrue(repo.restoreBackupEnvelope(exported.envelopeJson, "BackupPass#1", confirmReplaceExisting = true).isSuccess)
+            val restored = db.dao().getDebtById(cancelled.id)!!
+            assertEquals(notesBefore, restored.notes)
+            assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(restored))
+            assertEquals(balance, repo.computeAccountBalanceSql(acc.id))
+            assertEquals(1, db.dao().getTransactionsForDebt(cancelled.id).count { it.status == TransactionStatus.VOIDED })
+            assertTrue(repo.runIntegrityAndReconciliation().isHealthy)
+        }
+    }
 }

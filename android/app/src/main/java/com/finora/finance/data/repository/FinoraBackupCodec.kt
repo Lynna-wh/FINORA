@@ -1,6 +1,7 @@
 package com.finora.finance.data.repository
 
 import com.finora.finance.data.local.*
+import com.finora.finance.domain.engine.DebtCancelPolicy
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.*
@@ -503,6 +504,10 @@ object FinoraBackupCodec {
         }
         require(p.debtPayments.all { it.debtId in debtIds && it.accountId in accountIds && it.principalAmount >= 0L && it.interestAmount >= 0L }) {
             "Pembayaran utang merujuk ID/akun yang hilang atau bernilai negatif."
+        }
+        val paymentCountByDebt = p.debtPayments.groupingBy { it.debtId }.eachCount()
+        for (d in debts) {
+            DebtCancelPolicy.restoreMarkerViolation(d, paymentCountByDebt[d.id] ?: 0)?.let { throw IllegalArgumentException(it) }
         }
         require(p.attachments.all { it.transactionId in txIds && it.sizeBytes >= 0L }) {
             "Lampiran merujuk transaksi yang hilang."

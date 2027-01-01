@@ -158,6 +158,27 @@ class LinkedVoidTest {
         assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(debt(paid = 10L), 1, 0)!!.contains("riwayat pembayaran"))
     }
 
+    @Test fun restoreMarkerViolationAcceptsOnlyAppShapedCancelledDebts() {
+        val base = DebtEntity(id = "d", direction = DebtDirection.LENT, counterpartyName = "X", principalAmount = 300_000L,
+            paidPrincipalAmount = 0L, interestPaidOrReceived = 0L, accountId = "a", createdAt = 1L, updatedAt = 1L)
+        val legit = DebtCancelPolicy.cancelled(base, "salah catat", 5L)
+        assertNull(DebtCancelPolicy.restoreMarkerViolation(legit, 0))
+        // legit shape but a payment row exists -> forged
+        assertNotNull(DebtCancelPolicy.restoreMarkerViolation(legit, 1))
+        // ordinary settled debt (paid via payments) carrying a forged marker
+        val forgedPaid = base.copy(paidPrincipalAmount = 300_000L, isSettled = true, notes = DebtCancelPolicy.MARKER + " palsu")
+        assertNotNull(DebtCancelPolicy.restoreMarkerViolation(forgedPaid, 2))
+        // marker on an active debt
+        assertNotNull(DebtCancelPolicy.restoreMarkerViolation(base.copy(notes = DebtCancelPolicy.MARKER + " aktif"), 0))
+        // settled but paid != principal, or interest != 0
+        assertNotNull(DebtCancelPolicy.restoreMarkerViolation(legit.copy(paidPrincipalAmount = 100L), 0))
+        assertNotNull(DebtCancelPolicy.restoreMarkerViolation(legit.copy(interestPaidOrReceived = 10L), 0))
+        // no marker -> never a violation, including ordinary settled debts and legacy notes
+        assertNull(DebtCancelPolicy.restoreMarkerViolation(base.copy(notes = "catatan biasa"), 0))
+        assertNull(DebtCancelPolicy.restoreMarkerViolation(base.copy(paidPrincipalAmount = 300_000L, isSettled = true), 3))
+        assertNull(DebtCancelPolicy.restoreMarkerViolation(base.copy(notes = "tengah [DIBATALKAN] bukan awalan"), 0))
+    }
+
     @Test fun userNotesCannotSpoofCancelledMarker() {
         assertNotNull(DebtCancelPolicy.userNotesBlockReason("[DIBATALKAN] palsu"))
         assertNotNull(DebtCancelPolicy.userNotesBlockReason("   [DIBATALKAN]"))

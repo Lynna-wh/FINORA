@@ -19,6 +19,20 @@ object DebtCancelPolicy {
     fun userNotesBlockReason(notes: String): String? =
         if (notes.trimStart().startsWith(MARKER)) "Catatan tidak boleh diawali penanda sistem $MARKER." else null
 
+    /**
+     * Restore/import validation: a debt whose notes start with [MARKER] is only valid if it has exactly the shape
+     * produced by [cancelled]: settled, paidPrincipal == principal, no interest, and NO debt_payments rows.
+     * Anything else is a forged or corrupted marker (it would make an ordinary debt look cancelled). Returns the
+     * violation message, or null when the debt is fine (including every debt without the marker).
+     */
+    fun restoreMarkerViolation(d: DebtEntity, paymentCount: Int): String? {
+        if (!d.notes.startsWith(MARKER)) return null
+        val legit = d.isSettled && d.principalAmount > 0L && d.paidPrincipalAmount == d.principalAmount &&
+            d.interestPaidOrReceived == 0L && paymentCount == 0
+        return if (legit) null else
+            "Cadangan ditolak: utang '${d.counterpartyName}' memiliki penanda $MARKER yang tidak sah (bukan utang batal tanpa pembayaran)."
+    }
+
     /** Reason the debt cannot be cancelled, or null. Inputs come from actual DB rows, not from UI state. */
     fun blockReason(d: DebtEntity, paymentCount: Int, otherActiveLinkedTxCount: Int): String? = when {
         isCancelled(d) -> "Utang sudah dibatalkan."

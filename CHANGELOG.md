@@ -8,6 +8,7 @@
 - **VOID** menggantikan hapus fisik untuk transaksi berdampak pembukuan, termasuk pembalikan/pemulihan atomik untuk utang, target tabungan, dan pembayaran tagihan; UI "Pulihkan".
 - **Perbaikan**: validasi amplop cadangan menolak `schemaVersion` 4 (cadangan baru tidak dapat dipulihkan); `BigInteger.longValueExact` (API 31) diganti agar aman di minSdk 26; urutan antrean aksi notifikasi kini deterministik; `FinoraRoot` kehilangan satu `}` sehingga build main gagal.
 - **Cancel Debt** (hanya utang tanpa pembayaran), atomik; regresi backup/restore untuk transaksi VOID tertaut; diagnostik flake instrumentation.
+- **Penanda batal utang**: catatan pengguna tidak boleh diawali `[DIBATALKAN]`; utang batal tidak dapat diubah; restore cadangan menolak penanda yang tidak sah (bukan bentuk utang batal tanpa pembayaran). Layar Utang punya bagian "Dibatalkan". Status: perubahan lokal, belum CI.
 - CI: trigger `verify/**`, lint, anotasi hasil tes, artefak skema Room.
 
 

@@ -58,6 +58,8 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 
 **Perubahan lokal setelah 87bb402 (belum di-push, belum di-CI):** bagian UI "Dibatalkan" terpisah dari "Lunas", diagnostik flake (dump state + latensi banner), tes `testRepeatedBackupRestoreIsIdempotent...`. Status: NOT VERIFIED.
 
+**Perubahan lokal setelah 9627798 (belum di-push, belum di-CI):** validasi penanda pada restore (`restoreMarkerViolation` di `decodeAndValidate`). Bukti lokal: harness JVM 48/48 (`restoreMarkerViolationAcceptsOnlyAppShapedCancelledDebts`); tes JVM codec `backupDecoderRejectsForgedCancelMarkerAndAcceptsLegitCancelledDebt` (Stage2DomainAndDataUnitTest) dan tes instrumentation `testRestoreRejectsForgedCancelMarkerOnSettledDebtAtomically`, `testRestoreRejectsMarkerOnActiveDebtAndKeepsLegitCancelledMarkerAcrossRepeatedRestore` BELUM dijalankan (harness lokal tidak bisa mengompilasi kelas Stage2 / tidak ada emulator). Status: NOT VERIFIED.
+
 **Perubahan lokal berikutnya (commit terpisah di atas a95b26f, belum di-push, belum di-CI):** penjagaan agar catatan pengguna tidak bisa diawali penanda `[DIBATALKAN]` dan utang yang sudah dibatalkan tidak bisa diubah lewat `updateDebtPlanMetadata`. Bukti lokal: harness JVM 47/47 (termasuk `userNotesCannotSpoofCancelledMarker`); tes instrumentation `testUserNotesCannotSpoofCancelledStateAndCancelledDebtCannotBeEdited` BELUM dijalankan (tidak ada emulator lokal). Status: NOT VERIFIED.
 
 ### Flake `FinoraComposeUiTest`

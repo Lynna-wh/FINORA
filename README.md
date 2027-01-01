@@ -37,6 +37,9 @@ Karena kontainer eksekusi ini adalah lingkungan Node.js/web tanpa JDK, Android S
 - **M22 Home Screen Widgets**: 5 native Jetpack Glance `GlanceAppWidget` Kotlin (Widget A–E) + simulator web interaktif berlabel.
 - **M23 Notification Actions**: `NotificationActionReceiver` + `PendingIntent` Kotlin (*Tandai Lunas*, *Tunda 24 Jam*, *Catat Pembayaran*, *Lihat Detail*) + simulator web berlabel.
 
+## Catatan Status Utang Batal (Stage 3, belum diverifikasi CI)
+Utang tanpa pembayaran dapat dibatalkan (transaksi pencairan di-VOID, riwayat dan audit dipertahankan). Penanda `[DIBATALKAN]` pada catatan dilindungi: tidak dapat diketik pengguna, utang batal tidak dapat diubah, dan restore cadangan menolak penanda palsu. Lihat `DATABASE_SCHEMA.md` dan `TESTING.md` untuk status pengujian.
+
 ## Dokumen Terkait
 
 - [FINORA_WALKTHROUGH.md](FINORA_WALKTHROUGH.md) — Walkthrough kanonik 23 modul, hasil benchmark 1k/10k/50k, daftar berkas, & panduan GitHub

@@ -2,6 +2,7 @@ package com.finora.finance
 
 import com.finora.finance.data.local.*
 import com.finora.finance.data.repository.*
+import com.finora.finance.domain.engine.DebtCancelPolicy
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
 import com.finora.finance.domain.engine.PlanningEngine
@@ -284,6 +285,49 @@ class Stage2DomainAndDataUnitTest {
         assertTrue(cancelThrown.exceptionOrNull() is CancellationException)
         val nonCancelFailure = runCatchingCancellable { error("transient error") }
         assertTrue(nonCancelFailure.isFailure)
+    }
+
+    @Test
+    fun backupDecoderRejectsForgedCancelMarkerAndAcceptsLegitCancelledDebt() {
+        val now = 1_732_800_000_000L
+        val acc = AccountEntity("acc-1", "BCA", AccountType.BANK, 2_000_000L, 2_000_000L, createdAt = now, updatedAt = now)
+        val tx = TransactionEntity("tx-1", TransactionType.OPENING_BALANCE, TransactionStatus.POSTED, 2_000_000L, accountId = "acc-1", description = "Saldo awal", dateMillis = now, postingKey = "open:acc-1", createdAt = now, updatedAt = now)
+        val le = FinancialEngine.buildLedgerEntries(tx)
+        val base = FinoraBackupPayload(
+            schemaVersion = 4,
+            exportedAt = now,
+            accounts = listOf(BackupAccountDto(acc.id, acc.name, acc.type, acc.openingBalance, acc.cachedBalance, createdAt = now, updatedAt = now)),
+            transactions = listOf(BackupTransactionDto(tx.id, tx.type, tx.status, tx.amount, accountId = tx.accountId, description = tx.description, dateMillis = now, postingKey = tx.postingKey, createdAt = now, updatedAt = now)),
+            ledgerEntries = le.map { BackupLedgerEntryDto(it.id, it.transactionId, it.postingKey, it.side, it.kind, it.accountId, amount = it.amount, dateMillis = now, createdAt = now) }
+        )
+        fun debt(id: String, paid: Long, settled: Boolean, notes: String, interest: Long = 0L) = BackupDebtDto(
+            id = id, direction = DebtDirection.LENT, counterpartyName = "Budi", principalAmount = 300_000L,
+            paidPrincipalAmount = paid, interestPaidOrReceived = interest, accountId = "acc-1", notes = notes,
+            isSettled = settled, createdAt = now, updatedAt = now
+        )
+        fun payment(debtId: String) = BackupDebtPaymentDto("dp-$debtId", debtId, 300_000L, 0L, "acc-1", dateMillis = now, createdAt = now)
+        fun decode(p: FinoraBackupPayload) = FinoraBackupCodec.decodeAndValidate(FinoraBackupCodec.encodePayload(p))
+        val marker = DebtCancelPolicy.MARKER
+
+        // Legitimate cancelled debt (as produced by the app: settled, paid == principal, no payments) is restorable.
+        val legit = decode(base.copy(debts = listOf(debt("d-cancel", 300_000L, true, "$marker salah catat | asal"))))
+        assertTrue(legit.isSuccess)
+        assertEquals("$marker salah catat | asal", legit.getOrThrow().debts.single().notes)
+        // Round trip through encode/decode twice keeps the same data (repeated restore input is stable).
+        val again = decode(base.copy(debts = listOf(debt("d-cancel", 300_000L, true, "$marker salah catat | asal"))))
+        assertEquals(legit.getOrThrow().debts, again.getOrThrow().debts)
+
+        // Ordinary settled debt (has payments) carrying a forged marker -> rejected.
+        assertTrue(decode(base.copy(debts = listOf(debt("d-paid", 300_000L, true, "$marker palsu")), debtPayments = listOf(payment("d-paid")))).isFailure)
+        // Marker on an active debt, or with inconsistent amounts -> rejected.
+        assertTrue(decode(base.copy(debts = listOf(debt("d-act", 0L, false, "$marker aktif")))).isFailure)
+        assertTrue(decode(base.copy(debts = listOf(debt("d-bad", 100_000L, true, "$marker ganjil")))).isFailure)
+        assertTrue(decode(base.copy(debts = listOf(debt("d-int", 300_000L, true, "$marker bunga", interest = 5L)))).isFailure)
+        // Legitimate shape but a payment row exists for it -> rejected.
+        assertTrue(decode(base.copy(debts = listOf(debt("d-cancel", 300_000L, true, "$marker x")), debtPayments = listOf(payment("d-cancel")))).isFailure)
+        // Ordinary debts without the marker are unaffected (compatibility with existing backups).
+        assertTrue(decode(base.copy(debts = listOf(debt("d-ok", 300_000L, true, "lunas biasa")), debtPayments = listOf(payment("d-ok")))).isSuccess)
+        assertTrue(decode(base.copy(schemaVersion = 3, debts = listOf(debt("d-old", 0L, false, "catatan lama")))).isSuccess)
     }
 
     @Test

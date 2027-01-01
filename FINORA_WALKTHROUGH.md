@@ -2316,3 +2316,6 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 - Temuan: catatan pengguna berawalan `[DIBATALKAN]` pada utang yang lunas biasa akan tampil sebagai Dibatalkan; edit metadata utang dibatalkan akan menghapus penanda. Ditambahkan penjagaan di repositori + tes (JVM 47/47 di harness lokal; instrumentation belum dijalankan).
 - Flake notifikasi: tidak dapat direproduksi lokal (tanpa emulator/adb). Penyebab akar TIDAK terbukti. Status OPEN.
 - Tidak ada push.
+
+## 2027-01-01 (lanjutan) — validasi penanda batal pada restore
+- Jalur tulis debts.notes ditelusuri (createDebt, updateDebtPlanMetadata, cancelDebt, restore; tidak ada impor utang). Restore kini menolak penanda tidak sah sebelum DB diubah. Tes JVM harness 48/48 (subset); tes codec/instrumentation belum dijalankan. Flake notifikasi: tetap OPEN, tidak ada perubahan. Tidak ada push.
