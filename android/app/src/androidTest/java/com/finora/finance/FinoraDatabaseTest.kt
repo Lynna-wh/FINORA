@@ -1452,4 +1452,16 @@ class FinoraDatabaseTest {
         assertEquals(1, db.dao().getTransactionsForDebt(debt.id).count { it.status == TransactionStatus.VOIDED })
         assertEquals(1, db.dao().getTransactionsForDebt(cancelled.id).size)       // no duplicate origination/reversal
     }
+
+    @Test
+    fun testUserNotesCannotSpoofCancelledStateAndCancelledDebtCannotBeEdited() = runBlocking {
+        val acc = repo.createAccount("BCA", AccountType.BANK, 1_000_000L)
+        assertTrue(runCatching { repo.createDebt(DebtDirection.BORROWED, "Spoof", 100_000L, acc.id, notes = "[DIBATALKAN] palsu") }.isFailure)
+        val d = repo.createDebt(DebtDirection.LENT, "Batal", 200_000L, acc.id)
+        assertTrue(runCatching { repo.updateDebtPlanMetadata(d.id, 0L, null, 1, null, "[DIBATALKAN] palsu") }.isFailure)
+        repo.cancelDebt(d.id)
+        assertTrue(runCatching { repo.updateDebtPlanMetadata(d.id, 0L, null, 1, null, "ubah") }.isFailure)
+        val after = db.dao().getDebtById(d.id)!!
+        assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.isCancelled(after))
+    }
 }

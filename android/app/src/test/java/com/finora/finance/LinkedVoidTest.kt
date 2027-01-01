@@ -1,6 +1,7 @@
 package com.finora.finance
 
 import com.finora.finance.data.local.*
+import com.finora.finance.domain.engine.DebtCancelPolicy
 import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.engine.VoidPolicy
 import com.finora.finance.domain.engine.VoidPolicy.Linked
@@ -155,6 +156,13 @@ class LinkedVoidTest {
         assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(d, 0, 1))
         assertNotNull(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(debt(paid = 10L, interest = 0L), 0, 0))
         assertTrue(com.finora.finance.domain.engine.DebtCancelPolicy.blockReason(debt(paid = 10L), 1, 0)!!.contains("riwayat pembayaran"))
+    }
+
+    @Test fun userNotesCannotSpoofCancelledMarker() {
+        assertNotNull(DebtCancelPolicy.userNotesBlockReason("[DIBATALKAN] palsu"))
+        assertNotNull(DebtCancelPolicy.userNotesBlockReason("   [DIBATALKAN]"))
+        assertNull(DebtCancelPolicy.userNotesBlockReason("catatan biasa [DIBATALKAN] di tengah"))
+        assertNull(DebtCancelPolicy.userNotesBlockReason(""))
     }
 
     @Test fun cancelledDebtHasZeroOutstandingIsSettledAndCannotBeCancelledAgain() {

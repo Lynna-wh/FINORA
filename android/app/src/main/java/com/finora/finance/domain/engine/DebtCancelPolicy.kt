@@ -15,6 +15,10 @@ object DebtCancelPolicy {
 
     fun isCancelled(d: DebtEntity): Boolean = d.isSettled && d.notes.startsWith(MARKER)
 
+    /** User-entered notes must not start with the system marker, otherwise an ordinary paid debt would look cancelled. */
+    fun userNotesBlockReason(notes: String): String? =
+        if (notes.trimStart().startsWith(MARKER)) "Catatan tidak boleh diawali penanda sistem $MARKER." else null
+
     /** Reason the debt cannot be cancelled, or null. Inputs come from actual DB rows, not from UI state. */
     fun blockReason(d: DebtEntity, paymentCount: Int, otherActiveLinkedTxCount: Int): String? = when {
         isCancelled(d) -> "Utang sudah dibatalkan."

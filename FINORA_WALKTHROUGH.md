@@ -2311,3 +2311,8 @@ in the executive summary and Section G; `57/57` retained once, explicitly labell
 - CI 87bb402: 56/57 instrumentation; Cancel Debt & backup/restore VOID PASS. Sisa 1 kegagalan: banner konteks catat-pembayaran, FinoraComposeUiTest.kt:450 (selalu tes & baris yang sama pada 4 kejadian berbeda).
 - Lokal (belum push): bagian "Dibatalkan" di DebtsScreen, dump state + latensi banner pada wait record-banner, tes idempoten backup/restore berulang.
 - Titik terakhir: menunggu otorisasi push untuk commit lokal berikutnya.
+
+## 2027-01-01 — verifikasi lokal a95b26f
+- Temuan: catatan pengguna berawalan `[DIBATALKAN]` pada utang yang lunas biasa akan tampil sebagai Dibatalkan; edit metadata utang dibatalkan akan menghapus penanda. Ditambahkan penjagaan di repositori + tes (JVM 47/47 di harness lokal; instrumentation belum dijalankan).
+- Flake notifikasi: tidak dapat direproduksi lokal (tanpa emulator/adb). Penyebab akar TIDAK terbukti. Status OPEN.
+- Tidak ada push.

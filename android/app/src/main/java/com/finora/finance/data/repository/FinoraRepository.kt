@@ -408,6 +408,7 @@ class FinoraRepository(
         val created = db.withTransaction {
             require(counterpartyName.isNotBlank()) { "Nama pihak terkait wajib diisi." }
             require(principalAmount > 0L) { "Pokok utang/piutang harus lebih dari Rp0." }
+            DebtCancelPolicy.userNotesBlockReason(notes)?.let { error(it) }
             val acc = requireNotNull(dao.getAccountById(accountId)) { "Akun kas terkait tidak ditemukan." }
             require(acc.isActive && !acc.isArchived) {
                 "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
@@ -603,6 +604,8 @@ class FinoraRepository(
                 require(minimumMonthlyPayment > 0L) { "Cicilan minimum harus lebih dari Rp0." }
             }
             val existing = requireNotNull(dao.getDebtById(debtId)) { "Data utang/piutang tidak ditemukan." }
+            require(!DebtCancelPolicy.isCancelled(existing)) { "Utang yang sudah dibatalkan tidak dapat diubah." }
+            DebtCancelPolicy.userNotesBlockReason(notes)?.let { error(it) }
             val next = existing.copy(
                 annualInterestRateBps = annualInterestRateBps,
                 minimumMonthlyPayment = minimumMonthlyPayment,

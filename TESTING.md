@@ -58,6 +58,8 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 
 **Perubahan lokal setelah 87bb402 (belum di-push, belum di-CI):** bagian UI "Dibatalkan" terpisah dari "Lunas", diagnostik flake (dump state + latensi banner), tes `testRepeatedBackupRestoreIsIdempotent...`. Status: NOT VERIFIED.
 
+**Perubahan lokal berikutnya (commit terpisah di atas a95b26f, belum di-push, belum di-CI):** penjagaan agar catatan pengguna tidak bisa diawali penanda `[DIBATALKAN]` dan utang yang sudah dibatalkan tidak bisa diubah lewat `updateDebtPlanMetadata`. Bukti lokal: harness JVM 47/47 (termasuk `userNotesCannotSpoofCancelledMarker`); tes instrumentation `testUserNotesCannotSpoofCancelledStateAndCancelledDebtCannotBeEdited` BELUM dijalankan (tidak ada emulator lokal). Status: NOT VERIFIED.
+
 ### Flake `FinoraComposeUiTest`
 - Penyebab terbukti (state dump CI): race setup test — activity diluncurkan sebelum `@Before` mengosongkan DB → VM berhenti di `SETTINGS_DATABASE_ERROR`. Diperbaiki di setup test (assertion tidak berubah): kelas penuh 4/10 gagal → 0/10 (fed559a).
 - Sisa (juga gagal pada suite penuh 87bb402): 1/10 kegagalan pada `testNotificationActionsAndRecordPaymentContextDrain...` (804327c) dengan penyebab belum teridentifikasi; tidak dapat direproduksi lokal (tanpa emulator). Diagnostik `waitWithDump` ditambahkan (kondisi & timeout tidak berubah) agar kegagalan berikutnya melaporkan keadaan VM/store. Jangan dianggap diperbaiki sampai pengulangan CI bersih dan penyebab diketahui.
