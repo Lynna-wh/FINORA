@@ -28,5 +28,16 @@ object TransactionDirection {
         TransactionType.SAVINGS_TRANSFER
     )
 
+    /**
+     * Self-contained types an import may create. Everything else needs a linked debt, goal, parent
+     * transaction, second account or balance context and must go through its dedicated flow.
+     */
+    val IMPORTABLE_TYPES: Set<TransactionType> = setOf(
+        TransactionType.INCOME,
+        TransactionType.EXPENSE,
+        TransactionType.DEBT_INTEREST_PAID,
+        TransactionType.RECEIVABLE_INTEREST_RECEIVED
+    )
+
     fun isOutflow(type: TransactionType): Boolean = type in OUTFLOW_TYPES
 }

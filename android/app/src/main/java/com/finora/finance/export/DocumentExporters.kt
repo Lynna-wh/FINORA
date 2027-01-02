@@ -7,6 +7,7 @@ import com.finora.finance.data.local.CategoryEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.TransactionDirection
 import com.finora.finance.domain.model.FinancialPosition
 import com.finora.finance.domain.model.ImportColumnMapping
 import com.finora.finance.domain.model.ImportPreviewResult
@@ -627,12 +628,7 @@ object TabularImportEngine {
      * refund, transfer, opening balance, reconciliation) would create cash movements without the
      * record they belong to, so they are rejected per row instead of being silently imported.
      */
-    val IMPORTABLE_TYPES: Set<TransactionType> = setOf(
-        TransactionType.INCOME,
-        TransactionType.EXPENSE,
-        TransactionType.DEBT_INTEREST_PAID,
-        TransactionType.RECEIVABLE_INTEREST_RECEIVED
-    )
+    val IMPORTABLE_TYPES: Set<TransactionType> = TransactionDirection.IMPORTABLE_TYPES
 
     /**
      * Picks the sheet rows to import from a parsed workbook: the first sheet whose header row has

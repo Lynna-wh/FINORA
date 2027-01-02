@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.finora.finance.data.local.*
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.engine.TransactionDirection
 import com.finora.finance.domain.engine.DebtCancelPolicy
 import com.finora.finance.domain.engine.VoidPolicy
 import com.finora.finance.domain.model.*
@@ -874,6 +875,9 @@ class FinoraRepository(
             var earliestDate = Long.MAX_VALUE
             val now = System.currentTimeMillis()
             for (d in rowsToImport) {
+                require(d.type in TransactionDirection.IMPORTABLE_TYPES) {
+                    "Tipe '${d.type.name}' pada baris #${d.rowNumber} tidak dapat diimpor (memerlukan catatan tertaut)."
+                }
                 require(d.amount > 0L) { "Nominal impor baris #${d.rowNumber} harus lebih dari Rp0." }
                 require(d.description.isNotBlank()) { "Deskripsi impor baris #${d.rowNumber} wajib diisi." }
                 if (d.dateMillis < earliestDate) earliestDate = d.dateMillis
