@@ -10,6 +10,16 @@
 - **Cancel Debt** (hanya utang tanpa pembayaran), atomik; regresi backup/restore untuk transaksi VOID tertaut; diagnostik flake instrumentation.
 - **Penanda batal utang**: catatan pengguna tidak boleh diawali `[DIBATALKAN]`; utang batal tidak dapat diubah; restore cadangan menolak penanda yang tidak sah (bukan bentuk utang batal tanpa pembayaran). Layar Utang punya bagian "Dibatalkan". Status: perubahan lokal, belum CI.
 - CI: trigger `verify/**`, lint, anotasi hasil tes, artefak skema Room.
+- **Celah audit Stage 3 (belum diverifikasi runtime Android/Gradle)**:
+  - M18: satu aturan kategori esensial bersama (cocok persis per-token; daftar kosong = semua kategori) dipakai engine dan UI; UI hanya menampilkan kategori pengeluaran; CSV dinormalisasi saat simpan.
+  - M09/M10: ekspor CSV/XLSX hanya memuat transaksi aktif (baris VOIDED/REVERSED tidak lagi dapat diimpor ulang sebagai POSTED); kolom CSV `Akun` memakai nama akun; impor menolak tipe yang memerlukan catatan tertaut (pokok utang/piutang, tabungan, refund, saldo awal, rekonsiliasi), melewati baris berstatus VOIDED/REVERSED, memilih lembar transaksi pada workbook XLSX, dan memetakan kolom kategori.
+  - M09: pemilih periode laporan (bulan ini, bulan lalu, 3 bulan terakhir, tahun ini; kalender Asia/Jakarta) untuk kartu arus kas, PDF, dan CSV.
+  - M13: layar notifikasi menghormati `hideAmounts`; jadwal berulang hanya untuk tipe mandiri (pemasukan, pengeluaran, transfer, transfer tabungan); pemilih kategori difilter menurut jenis.
+  - M02/M01: filter Masuk/Keluar mencakup tipe utang/piutang; dialog void/refund menghormati `hideAmounts`; beranda hanya menampilkan transaksi aktif dengan keadaan kosong.
+  - Privasi nominal: Akun, Anggaran, Target Tabungan, Pencarian, dan dialog bayar utang kini menghormati `hideAmounts`.
+  - Anggaran: layar menampilkan pengeluaran nyata dari `FinancialEngine.evaluateBudgets` (sebelumnya dikodekan 0); kontrol tanpa fungsi dihapus; hapus anggaran/target tabungan kini dapat dijangkau dengan dialog konfirmasi.
+  - Aksesibilitas (sumber): `Role.Button`/`Role.DropdownList` pada baris yang dapat diklik, live region pada banner hasil operasi.
+  - CI: job `notification-flake-repeat` (hanya push, aditif) dan diagnostik linimasa status pada tes notifikasi. Flake BELUM terselesaikan.
 
 
 ## [1.1.0] - 2026-11-29

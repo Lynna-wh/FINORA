@@ -18,6 +18,8 @@
 - **Privasi Layar Android, Widget M22 & Notifikasi M23**:
   - `MainActivity` mengaktifkan `WindowManager.LayoutParams.FLAG_SECURE` untuk mencegah tangkapan layar pada aplikasi.
   - Jetpack Glance Widgets A–E (`FinoraGlanceWidgets.kt`) dan simulator web (`src/screens/WidgetsNotificationsSimulatorScreen.tsx`) menyamarkan nominal saat `hideAmounts` aktif atau pengaturan belum tersedia; flag legacy `pinEnabled` diabaikan.
+  - `hideAmounts` menyamarkan **nominal uang** (saldo, batas, target, nominal transaksi/tagihan). Nama (akun, anggaran, target, langganan) dan persentase progres tidak disamarkan; widget Tagihan Mendatang menampilkan nama langganan dan tanggal jatuh tempo dengan nominal tersamar. Ini perilaku yang didokumentasikan, bukan asumsi baru; jika nama harus disamarkan, itu keputusan produk terpisah.
+  - Layar Akun, Anggaran, Target Tabungan, Pencarian, Notifikasi, dan dialog void/refund/bayar utang kini menghormati `hideAmounts` (sebelumnya sebagian menampilkan nominal apa adanya). Pratinjau impor CSV/XLSX sengaja tidak menyamarkan nominal agar dapat diverifikasi pengguna sebelum disimpan (keputusan produk terbuka). Belum diverifikasi runtime Android.
   - `NotificationActionReceiver` dideklarasikan dengan `android:exported="false"`, `PendingIntent.FLAG_IMMUTABLE`, dan validasi payload eksplisit agar aplikasi eksternal tidak dapat memalsukan aksi pembayaran.
 
 ## 2. Keamanan Impor CSV / XLSX & Cadangan

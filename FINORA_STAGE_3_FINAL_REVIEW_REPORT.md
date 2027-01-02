@@ -265,3 +265,7 @@ Excluded: stale Pre-Stage 3 `report.md` (preserved in the working project, not d
 Gate A (mapping) PASS · Gate B (module functionality, source level) PASS · Gate C (APR precision) PASS · Gate D (documentation) PASS · Gate E (testing) PASS · Gate F (package) verified.
 
 **STAGE 3 READY FOR FINAL INDEPENDENT REVIEW — DEVICE RUNTIME VERIFICATION PENDING.** The user must review and explicitly approve; no approval is claimed on the user's behalf.
+
+## Erratum (Stage 3 gap closure, local commits after `31325eb`)
+
+The statement above that `hideAmounts` is "honoured by screens, widgets and notification text" was not accurate at `31325eb`: the Accounts, Budgets, Savings Goals and Search screens, the notifications screen, and the void/refund/debt-payment dialogs formatted amounts without `hideAmounts`. They were corrected in later local commits (source change only; not runtime-verified). Likewise the Budgets screen rendered spent = 0 for every budget and several Savings/Budgets controls had no effect; these were also corrected. See `CHANGELOG.md` and `TESTING.md`.

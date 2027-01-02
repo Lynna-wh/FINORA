@@ -68,3 +68,13 @@ Diukur langsung pada `tests/v11_modules_and_benchmarks.test.ts` (catatan jujur: 
 
 ### Batasan lingkungan
 - APK diaudit statis di dalam CI (artefak tidak dapat diunduh dari lingkungan kerja); keberadaan class di DEX bukan bukti perilaku runtime.
+
+## Celah audit Stage 3 — penutupan lokal (commit setelah `31325eb`)
+
+Semua hasil di bawah adalah subset yang dijalankan pada harness JVM lokal (kompiler Kotlin tertanam + JUnit 4.13.2). Ini BUKAN suite Gradle penuh, BUKAN lint, BUKAN instrumentation API 35, dan BUKAN verifikasi runtime Android.
+
+- `Stage3AuditRegressionTest` (tes baru, 20 tes): aturan kategori esensial (M18), ekspor/impor CSV dan XLSX aktif-saja, penolakan tipe tertaut, baris berstatus VOIDED/REVERSED, pemilih lembar XLSX (M09/M10), daftar tipe jadwal berulang (M13), pengelompokan arah transaksi terhadap sisi kas ledger nyata (M02), evaluasi anggaran (M04), rentang periode laporan (M09). Dijalankan: 20/20.
+- `FinancialEngineTest` 5/5 dan `Stage3ModulesUnitTest` 11/11 kini juga dapat dijalankan pada harness (tanpa `DefaultSeedData`).
+- Perubahan UI Compose (layar anggaran/tabungan/akun/pencarian, pemilih periode, peran aksesibilitas) hanya diperiksa sintaksisnya (0 galat sintaks, 68 berkas); TIDAK dikompilasi.
+- Tes instrumentation baru tidak ditambahkan untuk perubahan UI; perlu dijalankan CI API 35.
+- Diagnostik flake notifikasi: `FinoraComposeUiTest.waitWithDump` merekam linimasa status (kondisi dan timeout 5.000 ms tidak berubah); job CI `notification-flake-repeat` menjalankan 30 tes tunggal dan 10 kelas penuh serta mengunggah logcat. Belum dijalankan.
