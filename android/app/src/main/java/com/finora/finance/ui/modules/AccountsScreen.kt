@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.*
@@ -26,6 +27,7 @@ import com.finora.finance.ui.components.*
 @Composable
 fun AccountsScreen(
     accounts: List<AccountEntity>,
+    hideAmounts: Boolean,
     operationState: UiOperationState,
     onBack: () -> Unit,
     onCreateAccount: (String, AccountType, Long, Boolean) -> Unit,
@@ -64,7 +66,7 @@ fun AccountsScreen(
                 verticalArrangement = Arrangement.spacedBy(FinoraSpacing.md)
             ) {
                 items(accounts.filter { !it.isArchived }, key = { it.id }) { acc ->
-                    AccountItemCard(acc, onClick = { accountToEdit = acc })
+                    AccountItemCard(acc, hideAmounts, onClick = { accountToEdit = acc })
                 }
                 val archived = accounts.filter { it.isArchived }
                 if (archived.isNotEmpty()) {
@@ -72,7 +74,7 @@ fun AccountsScreen(
                         FinoraSectionHeader(title = "Arsip (${archived.size})")
                     }
                     items(archived, key = { it.id }) { acc ->
-                        AccountItemCard(acc, onClick = { accountToEdit = acc }, alpha = 0.6f)
+                        AccountItemCard(acc, hideAmounts, onClick = { accountToEdit = acc }, alpha = 0.6f)
                     }
                 }
             }
@@ -106,12 +108,13 @@ fun AccountsScreen(
 @Composable
 private fun AccountItemCard(
     acc: AccountEntity,
+    hideAmounts: Boolean,
     onClick: () -> Unit,
     alpha: Float = 1f
 ) {
     val colors = FinoraTheme.colors
     FinoraCard(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
         containerColor = colors.surface.copy(alpha = alpha)
     ) {
         Row(
@@ -133,7 +136,7 @@ private fun AccountItemCard(
                 Text(acc.type.name, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
             Text(
-                Formatters.formatIdr(acc.cachedBalance),
+                Formatters.formatIdr(acc.cachedBalance, hideAmounts),
                 style = MaterialTheme.typography.titleMedium.tabularNumeric(),
                 color = if (acc.cachedBalance < 0) colors.error else colors.onSurface
             )

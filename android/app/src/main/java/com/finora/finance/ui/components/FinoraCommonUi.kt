@@ -20,12 +20,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.AccountEntity
 import com.finora.finance.data.local.CategoryEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.Formatters
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.finora.finance.domain.model.CategoryKind
 import com.finora.finance.domain.model.TransactionStatus
 import com.finora.finance.domain.model.TransactionType
@@ -83,7 +87,7 @@ fun FinoraOperationBanner(
         }
         is UiOperationState.Success -> {
             FinoraCard(
-                modifier = modifier,
+                modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 containerColor = colors.success.copy(alpha = 0.12f),
                 contentPadding = PaddingValues(FinoraSpacing.md)
             ) {
@@ -104,7 +108,7 @@ fun FinoraOperationBanner(
         }
         is UiOperationState.Error -> {
             FinoraCard(
-                modifier = modifier,
+                modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                 containerColor = colors.error.copy(alpha = 0.12f),
                 contentPadding = PaddingValues(FinoraSpacing.md)
             ) {
@@ -195,7 +199,7 @@ fun AccountDropdownSelector(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = options.isNotEmpty()) { expanded = true }
+                .clickable(enabled = options.isNotEmpty(), role = Role.DropdownList) { expanded = true }
         )
         DropdownMenu(
             expanded = expanded,
@@ -429,7 +433,7 @@ fun TransactionItemCard(
     }
 
     FinoraCard(
-        modifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier,
+        modifier = if (onClick != null) modifier.clickable(role = Role.Button, onClick = onClick) else modifier,
         contentPadding = PaddingValues(FinoraSpacing.md)
     ) {
         Row(

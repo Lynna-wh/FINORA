@@ -1883,6 +1883,7 @@ fun FinoraRoot(
                 val opState by vm.operationState.collectAsState()
                 AccountsScreen(
                     accounts = accounts,
+                    hideAmounts = hideAmounts,
                     operationState = opState,
                     onBack = { navController.popBackStack() },
                     onCreateAccount = vm::createAccountAction,
@@ -1909,9 +1910,12 @@ fun FinoraRoot(
 
         composable(FinoraRoutes.BUDGET) {
             val budgets by vm.budgets.collectAsState(initial = emptyList())
+            val budgetTxs by vm.transactions.collectAsState()
             val opState by vm.operationState.collectAsState()
             BudgetsScreen(
                 budgets = budgets,
+                transactions = budgetTxs,
+                hideAmounts = hideAmounts,
                 operationState = opState,
                 onBack = { navController.popBackStack() },
                 onSaveBudget = vm::saveBudgetAction,
@@ -1925,6 +1929,7 @@ fun FinoraRoot(
             val opState by vm.operationState.collectAsState()
             SavingsGoalsScreen(
                 goals = goals,
+                hideAmounts = hideAmounts,
                 operationState = opState,
                 onBack = { navController.popBackStack() },
                 onSaveGoal = vm::saveSavingsGoalAction,
@@ -2104,7 +2109,8 @@ fun FinoraRoot(
                     scope = rememberCoroutineScope(),
                     corpusFlow = remember(corpus) { flowOf(corpus) },
                     onBack = { navController.popBackStack() },
-                    onNavigateToResult = { target -> navigateTopLevel(navController, target) }
+                    onNavigateToResult = { target -> navigateTopLevel(navController, target) },
+                    hideAmounts = hideAmounts
                 )
             }
 

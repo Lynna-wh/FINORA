@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.CategoryEntity
@@ -124,7 +125,7 @@ fun CategoriesScreen(
 private fun CategoryItemCard(cat: CategoryEntity, onClick: () -> Unit, alpha: Float = 1f) {
     val colors = FinoraTheme.colors
     FinoraCard(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
         containerColor = colors.surface.copy(alpha = alpha)
     ) {
         Row(

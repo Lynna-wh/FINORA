@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.domain.engine.Formatters
 import com.finora.finance.ui.components.*
@@ -27,7 +28,8 @@ fun SearchScreen(
     scope: kotlinx.coroutines.CoroutineScope,
     corpusFlow: Flow<SearchCorpus>,
     onBack: () -> Unit,
-    onNavigateToResult: (String) -> Unit
+    onNavigateToResult: (String) -> Unit,
+    hideAmounts: Boolean = false
 ) {
     val coordinator = remember { FinoraSearchCoordinator(scope, corpusFlow) }
     val state by coordinator.state.collectAsState()
@@ -56,6 +58,7 @@ fun SearchScreen(
                 }
                 SearchBody(
                     state = state,
+                    hideAmounts = hideAmounts,
                     onNavigateToResult = onNavigateToResult
                 )
             }
@@ -66,6 +69,7 @@ fun SearchScreen(
 @Composable
 private fun SearchBody(
     state: FinoraSearchUiState,
+    hideAmounts: Boolean,
     onNavigateToResult: (String) -> Unit
 ) {
     when {
@@ -101,7 +105,7 @@ private fun SearchBody(
                 grouped.forEach { (module, entries) ->
                     item(key = "hdr-$module") { FinoraSectionHeader(title = "$module (${entries.size})") }
                     items(entries, key = { it.id + it.title }) { entry ->
-                        SearchEntryCard(entry = entry, onClick = { onNavigateToResult(entry.targetRoute) })
+                        SearchEntryCard(entry = entry, hideAmounts = hideAmounts, onClick = { onNavigateToResult(entry.targetRoute) })
                     }
                 }
             }
@@ -110,17 +114,17 @@ private fun SearchBody(
 }
 
 @Composable
-private fun SearchEntryCard(entry: SearchResultEntry, onClick: () -> Unit) {
+private fun SearchEntryCard(entry: SearchResultEntry, hideAmounts: Boolean, onClick: () -> Unit) {
     FinoraCard(modifier = Modifier.clickableCard(onClick)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(entry.title, style = MaterialTheme.typography.titleSmall)
             Text(entry.subtitle, style = MaterialTheme.typography.bodySmall, color = FinoraTheme.colors.onSurfaceVariant)
             entry.amount?.let {
-                Text(Formatters.formatIdr(it), style = MaterialTheme.typography.bodyMedium.tabularNumeric())
+                Text(Formatters.formatIdr(it, hideAmounts), style = MaterialTheme.typography.bodyMedium.tabularNumeric())
             }
         }
     }
 }
 
 private fun Modifier.clickableCard(onClick: () -> Unit): Modifier =
-    this.clickable(onClick = onClick)
+    this.clickable(role = Role.Button, onClick = onClick)

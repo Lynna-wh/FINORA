@@ -172,6 +172,7 @@ fun DebtsScreen(
         DebtPaymentDialog(
             debt = debt,
             accounts = accounts,
+            hideAmounts = hideAmounts,
             onDismiss = { paymentTarget = null },
             onConfirm = { principal, interest, accountId, notes, onDone ->
                 onRecordPayment(debt.id, principal, interest, accountId, notes, onDone)
@@ -418,6 +419,7 @@ private fun DebtCreateDialog(
 private fun DebtPaymentDialog(
     debt: DebtEntity,
     accounts: List<AccountEntity>,
+    hideAmounts: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (Long, Long, String?, String, (Result<DebtPaymentEntity>) -> Unit) -> Unit,
     onSuccess: () -> Unit
@@ -439,7 +441,7 @@ private fun DebtPaymentDialog(
                 verticalArrangement = Arrangement.spacedBy(FinoraSpacing.sm)
             ) {
                 Text(
-                    "Sisa pokok: ${Formatters.formatIdr(remaining)}",
+                    "Sisa pokok: ${Formatters.formatIdr(remaining, hideAmounts)}",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 FinoraAmountField(rawDigits = principalDigits, onDigitsChange = { principalDigits = it }, label = "Pembayaran Pokok (IDR)")

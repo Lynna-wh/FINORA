@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.*
@@ -28,6 +29,7 @@ import com.finora.finance.ui.components.*
 @Composable
 fun SavingsGoalsScreen(
     goals: List<SavingsGoalEntity>,
+    hideAmounts: Boolean,
     operationState: UiOperationState,
     onBack: () -> Unit,
     onSaveGoal: (SavingsGoalEntity) -> Unit = {},
@@ -35,6 +37,7 @@ fun SavingsGoalsScreen(
     onDismissOperation: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<SavingsGoalEntity?>(null) }
     val colors = FinoraTheme.colors
 
     FinoraScreen(
@@ -60,7 +63,7 @@ fun SavingsGoalsScreen(
                     verticalArrangement = Arrangement.spacedBy(FinoraSpacing.md)
                 ) {
                     items(goals, key = { it.id }) { goal ->
-                        GoalItemCard(goal, onClick = { /* navigate to detail */ })
+                        GoalItemCard(goal, hideAmounts, onDelete = { deleteTarget = goal })
                     }
                 }
             }
@@ -73,37 +76,48 @@ fun SavingsGoalsScreen(
             onConfirm = { onSaveGoal(it); showCreateDialog = false }
         )
     }
+
+    deleteTarget?.let { goal ->
+        FinoraConfirmDialog(
+            title = "Hapus Target Tabungan",
+            message = "Hapus target '${goal.name}'?",
+            confirmLabel = "Hapus",
+            isDestructive = true,
+            onConfirm = { onDeleteGoal(goal.id); deleteTarget = null },
+            onDismiss = { deleteTarget = null }
+        )
+    }
 }
 
 @Composable
-private fun GoalItemCard(goal: SavingsGoalEntity, onClick: () -> Unit) {
+private fun GoalItemCard(goal: SavingsGoalEntity, hideAmounts: Boolean, onDelete: () -> Unit) {
     val colors = FinoraTheme.colors
     val progressPct = if (goal.targetAmount > 0L) (goal.currentAmount.coerceAtLeast(0L) * 100L / goal.targetAmount).coerceAtMost(100L) else 0L
 
-    FinoraCard(
-        modifier = Modifier.clickable(onClick = onClick),
-        containerColor = colors.surface
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(goal.name, style = MaterialTheme.typography.titleMedium)
-                Text("Kategori: ${goal.category}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    FinoraCard(containerColor = colors.surface) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(goal.name, style = MaterialTheme.typography.titleMedium)
+                    Text("Kategori: ${goal.category}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(Formatters.formatIdr(goal.currentAmount, hideAmounts), style = MaterialTheme.typography.bodyLarge)
+                    Text("/${Formatters.formatIdr(goal.targetAmount, hideAmounts)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(Formatters.formatIdr(goal.currentAmount), style = MaterialTheme.typography.bodyLarge)
-                Text("/${Formatters.formatIdr(goal.targetAmount)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                FinoraChipRow(
-                    items = listOf("25" to "25%", "50" to "50%", "75" to "75%", "100" to "100%"),
-                    selectedKey = if (progressPct >= 75) "75" else if (progressPct >= 50) "50" else if (progressPct >= 25) "25" else "100",
-                    onSelect = { /* readonly */ }
-                )
-                Text("${progressPct}% Terkumpul", style = MaterialTheme.typography.bodySmall)
-            }
-            Icon(Icons.Rounded.ArrowRight, contentDescription = null, tint = colors.outline)
+            // Float only drives the bar drawing; amounts stay in Long.
+            LinearProgressIndicator(
+                progress = { progressPct / 100f },
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.secondary
+            )
+            Text("${progressPct}% Terkumpul", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onDelete) { Text("Hapus", color = colors.error) }
         }
     }
 }

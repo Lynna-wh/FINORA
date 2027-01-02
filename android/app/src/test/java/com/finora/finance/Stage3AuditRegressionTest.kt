@@ -1,11 +1,13 @@
 package com.finora.finance
 
 import com.finora.finance.data.local.AccountEntity
+import com.finora.finance.data.local.BudgetEntity
 import com.finora.finance.data.local.EmergencyFundConfigEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.engine.TransactionDirection
+import com.finora.finance.domain.model.BudgetPeriodType
 import com.finora.finance.domain.model.ImportColumnMapping
 import com.finora.finance.domain.model.LedgerAccountKind
 import com.finora.finance.domain.model.LedgerSide
@@ -246,5 +248,31 @@ class Stage3AuditRegressionTest {
         TransactionDirection.OUTFLOW_TYPES.forEach { assertEquals(it.name, LedgerSide.CREDIT, cashSide(it)) }
         // Transfers debit the destination and credit the source.
         TransactionDirection.TRANSFER_TYPES.forEach { assertEquals(it.name, LedgerSide.CREDIT, cashSide(it)) }
+    }
+
+    // ---- M04: the numbers the Budgets screen now renders come from the shared engine -------------
+
+    @Test
+    fun budgetEvaluationUsesRealSpendingNetOfRefundsAndIgnoresVoided() {
+        val budget = BudgetEntity("b1", "Makan", "cat-exp-food", BudgetPeriodType.MONTHLY, 1_000_000L, createdAt = t0, updatedAt = t0)
+        val list = listOf(
+            tx("e1", amount = 400_000L).copy(categoryId = "cat-exp-food"),
+            tx("e2", amount = 300_000L).copy(categoryId = "cat-exp-food", status = TransactionStatus.VOIDED),
+            tx("e3", amount = 999_000L).copy(categoryId = "cat-exp-other"),
+            tx("r1", type = TransactionType.REFUND, amount = 100_000L).copy(categoryId = "cat-exp-food")
+        )
+        val ev = FinancialEngine.evaluateBudgets(listOf(budget), list, nowMillis = t0).single()
+        assertEquals(300_000L, ev.spentAmount)
+        assertEquals(700_000L, ev.remainingAmount)
+        assertEquals(3_000L, ev.utilizationBps)
+        assertFalse(ev.isExceeded)
+        // A screen that hard-codes spent = 0 would report 1_000_000 remaining / 0 bps; the engine must not.
+        assertTrue(ev.spentAmount > 0L)
+    }
+
+    @Test
+    fun inactiveBudgetsAreNotEvaluated() {
+        val budget = BudgetEntity("b2", "Off", null, BudgetPeriodType.MONTHLY, 500_000L, isActive = false, createdAt = t0, updatedAt = t0)
+        assertTrue(FinancialEngine.evaluateBudgets(listOf(budget), listOf(tx("x")), nowMillis = t0).isEmpty())
     }
 }
