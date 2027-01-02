@@ -1437,7 +1437,7 @@ class FinoraDatabaseTest {
         val debt = repo.createDebt(DebtDirection.BORROWED, "Budi", 500_000L, acc.id)
         val dp = repo.recordDebtPayment(debt.id, principalPayment = 100_000L, interestPayment = 0L, accountId = acc.id)
         repo.voidTransaction(dp.principalTransactionId!!)
-        fun snapshot() = Triple(
+        suspend fun snapshot() = Triple(
             repo.computeAccountBalanceSql(acc.id),
             db.dao().getAllTransactions().map { it.id to it.status }.sortedBy { it.first },
             db.dao().getAllDebts().map { Triple(it.id, it.paidPrincipalAmount, it.isSettled) }.sortedBy { it.first }
