@@ -88,6 +88,9 @@ jobs:
           print("::error::WHAT WENT WRONG: "+" | ".join(wrong)[:600])
           PY
 
+      - name: Notification repeat script regression tests (stub output, no emulator)
+        run: sh .github/scripts/test_notification_repeat_scripts.sh
+
       - name: Run JVM Unit Tests (testDebugUnitTest)
         working-directory: android
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
@@ -479,12 +482,19 @@ jobs:
         if: always()
         shell: bash {0}
         run: |
-          test -f notif-repeat/summary.txt || { echo "::warning::no notification repeat results"; exit 0; }
-          echo "::notice::NOTIFREPEAT single_pass=$(grep -c '^SINGLE .* PASS' notif-repeat/summary.txt) single_fail=$(grep -c '^SINGLE .* FAIL' notif-repeat/summary.txt) class_ok=$(grep -c '^CLASS .* OK' notif-repeat/summary.txt) class_not_ok=$(grep -c '^CLASS ' notif-repeat/summary.txt)"
-          grep -E '^(SINGLE|CLASS) .*(FAIL|timeouts=[1-9])' notif-repeat/summary.txt | head -c 1800 | tr '\n' '|' | sed 's/^/::notice::NOTIFREPEATFAIL /'
-          echo
-          for f in notif-repeat/*.logcat.txt; do grep -l 'TIMEOUT' "$f" 2>/dev/null; done | head -3 | while read -r f; do grep 'TIMEOUT' "$f" | head -c 1800 | sed 's/^/::notice::NOTIFTIMELINE /'; echo; done
-          exit 0
+          test -f notif-repeat/summary.txt || { echo "::error::no notification repeat results (the run did not reach the summary)"; exit 1; }
+          echo "::notice::NOTIFREPEAT $(grep '^SUMMARY ' notif-repeat/summary.txt | tail -1 | sed 's/^SUMMARY //')"
+          # Every failing run, in full (no byte cap that could hide a failure); one annotation per failure.
+          grep -E '^(SINGLE|CLASS) [0-9]+ FAIL' notif-repeat/summary.txt | cut -c1-900 | while IFS= read -r l; do echo "::error::NOTIFREPEATFAIL $l"; done
+          # Timeline / crash evidence WITH the exact logcat file name it came from.
+          for f in notif-repeat/*.logcat.txt; do
+            grep -q 'TIMEOUT' "$f" 2>/dev/null && grep 'TIMEOUT' "$f" | head -c 1800 | sed "s|^|::notice::NOTIFTIMELINE file=$(basename "$f") |"
+          done
+          for f in notif-repeat/*.logcat.txt; do
+            grep -q 'FATAL EXCEPTION' "$f" 2>/dev/null && { echo "::notice::NOTIFCRASH file=$(basename "$f") $(grep -m1 -A3 'FATAL EXCEPTION' "$f" | tr '\n' ' ' | cut -c1-600)"; }
+          done
+          # Re-verify the written summary independently; inconsistent counts fail the job.
+          sh .github/scripts/summarize_notification_repeat.sh --check-summary notif-repeat/summary.txt || { echo "::error::NOTIFREPEAT summary check failed (failed runs or inconsistent counts)"; exit 1; }
 
       - name: Upload notification repeat logs
         if: always()
