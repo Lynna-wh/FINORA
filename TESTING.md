@@ -78,3 +78,10 @@ Semua hasil di bawah adalah subset yang dijalankan pada harness JVM lokal (kompi
 - Perubahan UI Compose (layar anggaran/tabungan/akun/pencarian, pemilih periode, peran aksesibilitas) hanya diperiksa sintaksisnya (0 galat sintaks, 68 berkas); TIDAK dikompilasi.
 - Tes instrumentation baru tidak ditambahkan untuk perubahan UI; perlu dijalankan CI API 35.
 - Diagnostik flake notifikasi: `FinoraComposeUiTest.waitWithDump` merekam linimasa status (kondisi dan timeout 5.000 ms tidak berubah); job CI `notification-flake-repeat` menjalankan 30 tes tunggal dan 10 kelas penuh serta mengunggah logcat. Belum dijalankan.
+
+
+## Remediasi setelah CI run 53258730361 (lokal; belum ada bukti CI untuk commit baru)
+
+Hasil CI nyata run 53258730361 (commit 568352e): build + JVM 174/174; instrumentation 61/61 (perangkat `emulator-5554 - 15` = API 35); FLAG_SECURE 40/40 tunggal dan 10/10 kelas; repetisi notifikasi: tunggal 27 lulus / 3 gagal (run 17 dan 22 = `IllegalStateException setGraph()`, run 25 = timeout `wait[subs-screen]`), kelas 9 OK / 1 gagal (tes LAIN: `testDatabaseReadErrorShowsRecoverableErrorScreenWithoutPinLockout`).
+
+Diverifikasi lokal (harness JVM, BUKAN Gradle/lint/instrumentation): `NavigationGateTest` 6/6, `Stage3AuditRegressionTest` 20/20, `FinancialEngineTest` 5/5, `Stage3ModulesUnitTest` + `ModuleRegistryAndRateConversionTest` 26/26; tes skrip stub 22/22; skrip ringkasan dijalankan pada artefak CI asli (menghasilkan 27/3 dan 9/1, exit 1); pemeriksaan sintaks seluruh pohon 0 galat. TIDAK dijalankan: kompilasi Gradle/Compose, lint, instrumentation (termasuk tes baru `testPendingNavTargetSurvivesRecreationIsRetainedUntilGraphReadyAndConsumedOnce`), ulangan 30+10 setelah perbaikan. Flake belum dinyatakan selesai.

@@ -10,6 +10,12 @@
 - **Cancel Debt** (hanya utang tanpa pembayaran), atomik; regresi backup/restore untuk transaksi VOID tertaut; diagnostik flake instrumentation.
 - **Penanda batal utang**: catatan pengguna tidak boleh diawali `[DIBATALKAN]`; utang batal tidak dapat diubah; restore cadangan menolak penanda yang tidak sah (bukan bentuk utang batal tanpa pembayaran). Layar Utang punya bagian "Dibatalkan". Status: perubahan lokal, belum CI.
 - CI: trigger `verify/**`, lint, anotasi hasil tes, artefak skema Room.
+
+### Remediasi setelah CI run 53258730361 (commit 568352e; lokal, belum dipublikasikan)
+- **Crash navigasi** (`NavController.getGraph()` saat `recreate()`; dibuktikan oleh stack trace run tunggal 17 dan 22): `FinoraRoot` kini memakai `NavigationGate` (murni) dan `isNavGraphReady`; target navigasi tertunda DIPERTAHANKAN sampai graf NavHost terpasang lalu dikonsumsi tepat sekali. `navigateTopLevel` mengembalikan `false` (tanpa menyentuh `graph`) bila graf belum siap.
+- **Workflow repetisi notifikasi**: `repeat_notification_flake.sh` tidak lagi `exit 0` tanpa syarat; `summarize_notification_repeat.sh` mengklasifikasi tiap run (PASS/FAIL, ASSERTION/CRASH, kelas gagal-dieksekusi vs tes-dalam-kelas gagal), memverifikasi `ok + fail = total`, dan keluar non-nol pada kegagalan, output hilang/rusak, atau hitungan tidak konsisten. Tes regresi skrip dengan output stub: `test_notification_repeat_scripts.sh` (dijalankan di job build).
+- **Diagnostik saja** (asersi dan timeout tidak berubah): log `FinoraNav` (cabang `FinoraRoot`, keputusan efek navigasi, rute/destinasi), snapshot status tambahan pada `waitWithDump`, linimasa khusus untuk `testDatabaseReadErrorShowsRecoverableErrorScreenWithoutPinLockout`. Akar masalah run 25 (`wait[subs-screen]`) dan kelas-1 BELUM diketahui.
+
 - **Celah audit Stage 3 (belum diverifikasi runtime Android/Gradle)**:
   - M18: satu aturan kategori esensial bersama (cocok persis per-token; daftar kosong = semua kategori) dipakai engine dan UI; UI hanya menampilkan kategori pengeluaran; CSV dinormalisasi saat simpan.
   - M09/M10: ekspor CSV/XLSX hanya memuat transaksi aktif (baris VOIDED/REVERSED tidak lagi dapat diimpor ulang sebagai POSTED); kolom CSV `Akun` memakai nama akun; impor menolak tipe yang memerlukan catatan tertaut (pokok utang/piutang, tabungan, refund, saldo awal, rekonsiliasi), melewati baris berstatus VOIDED/REVERSED, memilih lembar transaksi pada workbook XLSX, dan memetakan kolom kategori.
