@@ -19,7 +19,10 @@ import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.AccountEntity
 import com.finora.finance.data.local.TransactionEntity
+import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.ReportPeriodKey
+import com.finora.finance.domain.engine.ReportPeriods
 import com.finora.finance.domain.model.CategoryBreakdownItem
 import com.finora.finance.domain.model.FinancialPosition
 import com.finora.finance.domain.model.MonthlyTrendPoint
@@ -163,6 +166,15 @@ fun ReportsScreen(
     val colors = FinoraTheme.colors
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var periodKey by remember { mutableStateOf(ReportPeriodKey.THIS_MONTH) }
+    val nowMillis = remember { System.currentTimeMillis() }
+    val range = remember(periodKey) { ReportPeriods.resolve(periodKey, nowMillis) }
+    // The default period keeps the already computed month summary; other periods use the same engine.
+    val periodSummary = remember(periodKey, transactions, monthSummary) {
+        if (periodKey == ReportPeriodKey.THIS_MONTH) monthSummary
+        else FinancialEngine.computePeriodSummary(transactions, range.startMillis, range.endMillis)
+    }
+    val periodTransactions = remember(transactions, range) { transactions.filter { range.contains(it.dateMillis) } }
 
     val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         if (uri != null) {
@@ -172,8 +184,8 @@ fun ReportsScreen(
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             PdfReportGenerator.writeReport(
                                 output = out,
-                                periodLabel = "Laporan Bulan Berjalan",
-                                summary = monthSummary,
+                                periodLabel = "Laporan ${range.label}",
+                                summary = periodSummary,
                                 position = position
                             )
                         } ?: throw IllegalStateException("Tidak dapat menulis berkas PDF.")
@@ -191,7 +203,7 @@ fun ReportsScreen(
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
-                            CsvExporterImporter.exportTransactions(out, transactions, accounts.associate { it.id to it.name })
+                            CsvExporterImporter.exportTransactions(out, periodTransactions, accounts.associate { it.id to it.name })
                         } ?: throw IllegalStateException("Tidak dapat menulis berkas CSV.")
                     }
                 }
@@ -213,6 +225,13 @@ fun ReportsScreen(
                 contentPadding = PaddingValues(FinoraSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(FinoraSpacing.md)
             ) {
+                item(key = "rp_period_selector") {
+                    FinoraChipRow(
+                        items = ReportPeriodKey.entries.map { it.name to it.label },
+                        selectedKey = periodKey.name,
+                        onSelect = { key -> ReportPeriodKey.entries.firstOrNull { it.name == key }?.let { periodKey = it } }
+                    )
+                }
                 item(key = "rp_period") {
                     Column(verticalArrangement = Arrangement.spacedBy(FinoraSpacing.sm)) {
                         FinanceSummaryCard(label = "Saldo Tersedia", value = Formatters.formatIdr(position.totalAvailableCash, hideAmounts))
@@ -224,9 +243,9 @@ fun ReportsScreen(
                             valueColor = if (position.netWorth >= 0L) colors.income else colors.expense
                         )
                         FinanceSummaryCard(
-                            label = "Arus Kas Bulan Ini",
-                            value = Formatters.formatIdr(monthSummary.netCashFlow, hideAmounts, showPlus = true),
-                            sublabel = "Masuk ${Formatters.formatIdr(monthSummary.totalIncome, hideAmounts)} · Keluar ${Formatters.formatIdr(monthSummary.totalExpense, hideAmounts)}"
+                            label = "Arus Kas ${range.label}",
+                            value = Formatters.formatIdr(periodSummary.netCashFlow, hideAmounts, showPlus = true),
+                            sublabel = "Masuk ${Formatters.formatIdr(periodSummary.totalIncome, hideAmounts)} · Keluar ${Formatters.formatIdr(periodSummary.totalExpense, hideAmounts)}"
                         )
                     }
                 }
@@ -235,7 +254,7 @@ fun ReportsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(FinoraSpacing.sm)) {
                             FinoraSectionHeader(title = "Ekspor Laporan")
                             Text(
-                                "Buat berkas PDF ringkasan atau CSV transaksi. Formula dinetralisasi saat ekspor.",
+                                "Buat berkas PDF ringkasan atau CSV transaksi untuk periode yang dipilih. Formula dinetralisasi saat ekspor.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )

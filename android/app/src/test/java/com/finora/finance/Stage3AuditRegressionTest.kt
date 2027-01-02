@@ -6,6 +6,8 @@ import com.finora.finance.data.local.EmergencyFundConfigEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.FinancialEngine
 import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.engine.ReportPeriodKey
+import com.finora.finance.domain.engine.ReportPeriods
 import com.finora.finance.domain.engine.TransactionDirection
 import com.finora.finance.domain.model.BudgetPeriodType
 import com.finora.finance.domain.model.ImportColumnMapping
@@ -274,5 +276,56 @@ class Stage3AuditRegressionTest {
     fun inactiveBudgetsAreNotEvaluated() {
         val budget = BudgetEntity("b2", "Off", null, BudgetPeriodType.MONTHLY, 500_000L, isActive = false, createdAt = t0, updatedAt = t0)
         assertTrue(FinancialEngine.evaluateBudgets(listOf(budget), listOf(tx("x")), nowMillis = t0).isEmpty())
+    }
+
+    // ---- M09: report period selector ranges (Asia/Jakarta calendar) ----------------------------
+
+    private fun jakarta(y: Int, m: Int, d: Int, h: Int = 0, min: Int = 0) =
+        java.time.ZonedDateTime.of(y, m, d, h, min, 0, 0, java.time.ZoneId.of("Asia/Jakarta")).toInstant().toEpochMilli()
+
+    @Test
+    fun reportPeriodRangesFollowTheJakartaCalendar() {
+        val now = jakarta(2027, 1, 2, 8, 46)
+        val thisMonth = ReportPeriods.resolve(ReportPeriodKey.THIS_MONTH, now)
+        assertEquals(jakarta(2027, 1, 1), thisMonth.startMillis)
+        assertEquals(now, thisMonth.endMillis)
+
+        val lastMonth = ReportPeriods.resolve(ReportPeriodKey.LAST_MONTH, now)
+        assertEquals(jakarta(2026, 12, 1), lastMonth.startMillis)
+        assertEquals(jakarta(2027, 1, 1) - 1L, lastMonth.endMillis)
+
+        val last3 = ReportPeriods.resolve(ReportPeriodKey.LAST_3_MONTHS, now)
+        assertEquals(jakarta(2026, 11, 1), last3.startMillis)
+
+        val year = ReportPeriods.resolve(ReportPeriodKey.THIS_YEAR, now)
+        assertEquals(jakarta(2027, 1, 1), year.startMillis)
+    }
+
+    @Test
+    fun reportPeriodBoundariesAreInclusiveAndMonthEdgesDoNotLeak() {
+        val now = jakarta(2027, 3, 15, 12)
+        val lastMonth = ReportPeriods.resolve(ReportPeriodKey.LAST_MONTH, now)
+        assertTrue(lastMonth.contains(jakarta(2027, 2, 1)))
+        assertTrue(lastMonth.contains(jakarta(2027, 2, 28, 23, 59)))
+        assertFalse(lastMonth.contains(jakarta(2027, 3, 1)))
+        assertFalse(lastMonth.contains(jakarta(2027, 1, 31, 23, 59)))
+        // A UTC-based month edge must not shift the Jakarta boundary (UTC+7).
+        val jan = ReportPeriods.resolve(ReportPeriodKey.LAST_MONTH, jakarta(2027, 2, 10))
+        assertEquals(jakarta(2027, 1, 1), jan.startMillis)
+    }
+
+    @Test
+    fun reportPeriodSummaryCountsOnlyTransactionsInsideTheSelectedRange() {
+        val now = jakarta(2027, 1, 20)
+        fun at(id: String, millis: Long, amount: Long) = tx(id, amount = amount).copy(dateMillis = millis)
+        val txs = listOf(
+            at("dec", jakarta(2026, 12, 10), 100_000L),
+            at("jan", jakarta(2027, 1, 5), 40_000L),
+            at("oct", jakarta(2026, 10, 5), 999_000L)
+        )
+        val last = ReportPeriods.resolve(ReportPeriodKey.LAST_MONTH, now)
+        assertEquals(100_000L, FinancialEngine.computePeriodSummary(txs, last.startMillis, last.endMillis).totalExpense)
+        val last3 = ReportPeriods.resolve(ReportPeriodKey.LAST_3_MONTHS, now)
+        assertEquals(140_000L, FinancialEngine.computePeriodSummary(txs, last3.startMillis, last3.endMillis).totalExpense)
     }
 }
