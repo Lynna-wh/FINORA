@@ -345,9 +345,25 @@ class FinoraComposeUiTest {
 
     /** Same wait as composeRule.waitUntil (same timeout/condition); on timeout adds a state dump to the failure. */
     private fun waitWithDump(label: String, timeoutMillis: Long, app: FinoraApp, token: String?, condition: () -> Boolean) {
+        // Diagnostics only: the SAME condition and SAME timeout are used; each poll additionally records a
+        // compact state snapshot whenever it changes, so a failure shows the sequence of state transitions.
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val timeline = mutableListOf<String>()
+        var lastSnapshot = ""
+        val sampledCondition: () -> Boolean = {
+            val satisfied = condition()
+            val snapshot = runCatching { stateSnapshot(app) }.getOrElse { "snapshotError=${it.javaClass.simpleName}" }
+            if (snapshot != lastSnapshot && timeline.size < 60) {
+                lastSnapshot = snapshot
+                timeline += "+${android.os.SystemClock.elapsedRealtime() - startedAt}ms $snapshot"
+            }
+            satisfied
+        }
         try {
-            composeRule.waitUntil(timeoutMillis = timeoutMillis, condition = condition)
+            composeRule.waitUntil(timeoutMillis = timeoutMillis, condition = sampledCondition)
+            android.util.Log.i("FinoraFlake", "wait[$label] satisfied timeline=$timeline")
         } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            android.util.Log.e("FinoraFlake", "wait[$label] TIMEOUT timeline=$timeline")
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
             val st = vm.settingsState.value
             throw AssertionError(
@@ -355,10 +371,23 @@ class FinoraComposeUiTest {
                     "activeCtx=${vm.activeNotificationContext.value?.targetId} storeCtx=${app.notificationActionStore.getActiveRecordPaymentContext()?.targetId} " +
                     "navTarget=${vm.pendingNavTarget.value} persistErr=${vm.notificationPersistenceError.value} bannerNodes=${composeRule.onAllNodesWithTag("tx_notification_context_banner").fetchSemanticsNodes().size} " +
                     "completed=${token?.let { app.notificationActionStore.isCompleted(it) }} storePending=${app.notificationActionStore.getPendingActions().map { it.token.takeLast(8) }} " +
-                    "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size}",
+                    "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size} " +
+                    "txScreenNodes=${composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().size} opState=${vm.operationState.value} " +
+                    "timeline=$timeline",
                 e
             )
         }
+    }
+
+    /** One-line snapshot of every piece of state on the notification -> banner path (diagnostics only). */
+    private fun stateSnapshot(app: FinoraApp): String {
+        val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+        val head = vm.pendingNotificationAction.value
+        return "head=${head?.token?.takeLast(8)} headErr=${head?.lastError} activeCtx=${vm.activeNotificationContext.value?.targetId} " +
+            "storeCtx=${app.notificationActionStore.getActiveRecordPaymentContext()?.targetId} navTarget=${vm.pendingNavTarget.value} " +
+            "storePending=${app.notificationActionStore.getPendingActions().size} " +
+            "banner=${composeRule.onAllNodesWithTag("tx_notification_context_banner").fetchSemanticsNodes().size} " +
+            "txScreen=${composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().size}"
     }
 
     @Test

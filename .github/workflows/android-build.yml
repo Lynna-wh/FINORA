@@ -406,3 +406,91 @@ jobs:
             echo
           fi
           exit 0
+
+  notification-flake-repeat:
+    name: Notification record-payment flake repeat-run evidence
+    if: ${{ github.event_name == 'push' }}
+    needs: build-and-unit-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure KVM or software emulation fallback
+        id: kvm_check
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null || true
+            sudo udevadm control --reload-rules || true
+            sudo udevadm trigger --name-match=kvm || true
+            sudo chmod 0666 /dev/kvm || true
+          fi
+
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "kvm_available=true" >> "$GITHUB_OUTPUT"
+            echo "KVM hardware acceleration enabled (/dev/kvm is readable and writable)."
+          else
+            echo "kvm_available=false" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+            echo "::warning::/dev/kvm is unavailable on this runner; falling back to software emulation (ANDROID_I_WANT_MY_TCG=yes, -accel off, -gpu swiftshader_indirect). Failure to boot will fail the job."
+          fi
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ""
+
+      - name: Install Android SDK Build Tools 35.0.0
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml', 'android/**/*.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Run connectedDebugAndroidTest on API 35 Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: android
+          script: sh ${{ github.workspace }}/.github/scripts/repeat_notification_flake.sh
+
+      - name: Annotate notification repeat results
+        if: always()
+        shell: bash {0}
+        run: |
+          test -f notif-repeat/summary.txt || { echo "::warning::no notification repeat results"; exit 0; }
+          echo "::notice::NOTIFREPEAT single_pass=$(grep -c '^SINGLE .* PASS' notif-repeat/summary.txt) single_fail=$(grep -c '^SINGLE .* FAIL' notif-repeat/summary.txt) class_ok=$(grep -c '^CLASS .* OK' notif-repeat/summary.txt) class_not_ok=$(grep -c '^CLASS ' notif-repeat/summary.txt)"
+          grep -E '^(SINGLE|CLASS) .*(FAIL|timeouts=[1-9])' notif-repeat/summary.txt | head -c 1800 | tr '\n' '|' | sed 's/^/::notice::NOTIFREPEATFAIL /'
+          echo
+          for f in notif-repeat/*.logcat.txt; do grep -l 'TIMEOUT' "$f" 2>/dev/null; done | head -3 | while read -r f; do grep 'TIMEOUT' "$f" | head -c 1800 | sed 's/^/::notice::NOTIFTIMELINE /'; echo; done
+          exit 0
+
+      - name: Upload notification repeat logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finora-notification-flake-repeat
+          path: notif-repeat/
+          retention-days: 14
+          if-no-files-found: ignore
