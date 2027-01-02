@@ -352,7 +352,7 @@ class FinoraComposeUiTest {
         var lastSnapshot = ""
         val sampledCondition: () -> Boolean = {
             val satisfied = condition()
-            val snapshot = runCatching { stateSnapshot(app) }.getOrElse { "snapshotError=${it.javaClass.simpleName}" }
+            val snapshot = runCatching { stateSnapshot(app, token) }.getOrElse { "snapshotError=${it.javaClass.simpleName}" }
             if (snapshot != lastSnapshot && timeline.size < 60) {
                 lastSnapshot = snapshot
                 timeline += "+${android.os.SystemClock.elapsedRealtime() - startedAt}ms $snapshot"
@@ -380,14 +380,48 @@ class FinoraComposeUiTest {
     }
 
     /** One-line snapshot of every piece of state on the notification -> banner path (diagnostics only). */
-    private fun stateSnapshot(app: FinoraApp): String {
+    private fun stateSnapshot(app: FinoraApp, token: String? = null): String {
         val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
         val head = vm.pendingNotificationAction.value
-        return "head=${head?.token?.takeLast(8)} headErr=${head?.lastError} activeCtx=${vm.activeNotificationContext.value?.targetId} " +
+        val st = vm.settingsState.value
+        return "settings=${st.phase}/loaded=${st.isLoaded} completed=${token?.let { app.notificationActionStore.isCompleted(it) }} " +
+            "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size} " +
+            "activity=${composeRule.activity.hashCode()} head=${head?.token?.takeLast(8)} headErr=${head?.lastError} activeCtx=${vm.activeNotificationContext.value?.targetId} " +
             "storeCtx=${app.notificationActionStore.getActiveRecordPaymentContext()?.targetId} navTarget=${vm.pendingNavTarget.value} " +
             "storePending=${app.notificationActionStore.getPendingActions().size} " +
             "banner=${composeRule.onAllNodesWithTag("tx_notification_context_banner").fetchSemanticsNodes().size} " +
             "txScreen=${composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().size}"
+    }
+
+    /**
+     * Regression for the NavController.getGraph() crash (CI run 53258730361, single runs 17/22): a pending navigation
+     * target that survives Activity recreation must be retained until the NavHost has attached its graph, then
+     * consumed exactly once, with no "You must call setGraph()" exception.
+     */
+    @Test
+    fun testPendingNavTargetSurvivesRecreationIsRetainedUntilGraphReadyAndConsumedOnce() {
+        val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            vm.settingsState.value.isLoaded && vm.settingsState.value.phase == StartupSecurityPhase.SETTINGS_AVAILABLE
+        }
+        val intent = Intent(composeRule.activity, MainActivity::class.java).apply {
+            putExtra(FinoraWidgetConstants.EXTRA_NAV_TARGET, "reports")
+        }
+        // Set the pending target and request recreation in ONE main-thread block, so the old activity cannot consume the
+        // target before the new activity's first composition (the crash window).
+        composeRule.runOnUiThread {
+            composeRule.activity.dispatchLaunchIntent(intent)
+            composeRule.activity.recreate()
+        }
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithText("Laporan Keuangan").fetchSemanticsNodes().isNotEmpty()
+        }
+        val newVm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
+        composeRule.waitUntil(timeoutMillis = 5_000L) { newVm.pendingNavTarget.value == null }
+        composeRule.waitForIdle()
+        // Consumed exactly once: target is cleared and the destination stays on Reports (no re-navigation loop).
+        assertEquals(null, newVm.pendingNavTarget.value)
+        composeRule.onNodeWithText("Laporan Keuangan").assertIsDisplayed()
     }
 
     @Test
@@ -621,10 +655,31 @@ class FinoraComposeUiTest {
         val app = composeRule.activity.application as FinoraApp
         val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
         try {
-            app.settingsReader = { error("DB_READ_FAILED") }
+            val readerCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            app.settingsReader = { readerCalls.incrementAndGet(); error("DB_READ_FAILED") }
             vm.retrySecurityInitialization()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithTag("security_error_screen").fetchSemanticsNodes().isNotEmpty()
+            // Diagnostics only: SAME condition, SAME 5,000 ms. On timeout the failure reports why the screen was not seen.
+            val dbErrStart = android.os.SystemClock.elapsedRealtime()
+            val dbErrTimeline = mutableListOf<String>()
+            var dbErrLast = ""
+            try {
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    val st = vm.settingsState.value
+                    val snap = "readerCalls=${readerCalls.get()} isLoaded=${st.isLoaded} phase=${st.phase} err=${st.errorMessage} " +
+                        "errorScreen=${composeRule.onAllNodesWithTag("security_error_screen").fetchSemanticsNodes().size} " +
+                        "startupGuard=${composeRule.onAllNodesWithTag("finora_startup_guard").fetchSemanticsNodes().size} " +
+                        "pinLock=${composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().size} " +
+                        "activity=${composeRule.activity.hashCode()}"
+                    if (snap != dbErrLast && dbErrTimeline.size < 60) {
+                        dbErrLast = snap
+                        dbErrTimeline += "+${android.os.SystemClock.elapsedRealtime() - dbErrStart}ms $snap"
+                    }
+                    composeRule.onAllNodesWithTag("security_error_screen").fetchSemanticsNodes().isNotEmpty()
+                }
+                android.util.Log.i("FinoraFlake", "dberr[error-screen] satisfied timeline=$dbErrTimeline")
+            } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+                android.util.Log.e("FinoraFlake", "dberr[error-screen] TIMEOUT timeline=$dbErrTimeline")
+                throw AssertionError("dberr[error-screen] timeout after 5000 ms; readerCalls=${readerCalls.get()} timeline=$dbErrTimeline", e)
             }
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
 

@@ -37,6 +37,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import com.finora.finance.domain.engine.NavigationGate
 import androidx.navigation.compose.*
 import androidx.room.Room
 import com.finora.finance.core.designsystem.*
@@ -1570,10 +1571,19 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-internal fun navigateTopLevel(navController: NavHostController, target: String) {
-    if (!isValidTopLevelRoute(target)) return
+/** The NavHost has attached its graph once the controller has a current back-stack entry (no exception path). */
+internal fun isNavGraphReady(navController: NavHostController): Boolean =
+    navController.currentBackStackEntry != null
+
+/**
+ * Navigates to a top-level route. Returns false ONLY when the graph is not attached yet (nothing was done, the caller
+ * must keep its pending target); true when the request was handled (navigated, already there, or invalid route).
+ */
+internal fun navigateTopLevel(navController: NavHostController, target: String): Boolean {
+    if (!isNavGraphReady(navController)) return false
+    if (!isValidTopLevelRoute(target)) return true
     val current = navController.currentBackStackEntry?.destination?.route
-    if (current == target) return
+    if (current == target) return true
     navController.navigate(target) {
         popUpTo(navController.graph.findStartDestination().id) {
             saveState = true
@@ -1581,6 +1591,7 @@ internal fun navigateTopLevel(navController: NavHostController, target: String) 
         launchSingleTop = true
         restoreState = true
     }
+    return true
 }
 
 @Composable
@@ -1595,6 +1606,7 @@ fun FinoraRoot(
     val notificationPersistenceError by vm.notificationPersistenceError.collectAsState()
 
     if (!settingsState.isLoaded) {
+        SideEffect { android.util.Log.d("FinoraNav", "root branch=startup_guard") }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1605,6 +1617,7 @@ fun FinoraRoot(
     }
 
     if (settingsState.phase == StartupSecurityPhase.SETTINGS_DATABASE_ERROR) {
+        SideEffect { android.util.Log.d("FinoraNav", "root branch=security_error_screen phase=${settingsState.phase}") }
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -1661,9 +1674,16 @@ fun FinoraRoot(
     val homeListState = rememberLazyListState()
     val txListState = rememberLazyListState()
 
-    LaunchedEffect(settingsState.phase, pendingRoute) {
-        if (settingsState.phase == StartupSecurityPhase.SETTINGS_AVAILABLE && pendingRoute != null) {
-            navigateTopLevel(navController, pendingRoute!!)
+    val navGraphReady = backStack != null
+    SideEffect { android.util.Log.d("FinoraNav", "root branch=main route=$route destination=${backStack?.destination?.route} graphReady=$navGraphReady pendingRoute=$pendingRoute phase=${settingsState.phase}") }
+    LaunchedEffect(settingsState.phase, pendingRoute, navGraphReady) {
+        val decision = NavigationGate.decide(
+            settingsAvailable = settingsState.phase == StartupSecurityPhase.SETTINGS_AVAILABLE,
+            pendingRoute = pendingRoute,
+            graphReady = navGraphReady
+        )
+        android.util.Log.d("FinoraNav", "pendingNav decision=$decision route=$pendingRoute phase=${settingsState.phase} graphReady=$navGraphReady")
+        if (decision == NavigationGate.Decision.NAVIGATE && navigateTopLevel(navController, pendingRoute!!)) {
             vm.consumePendingNavTarget()
         }
     }
