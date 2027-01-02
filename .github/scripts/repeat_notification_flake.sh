@@ -5,8 +5,9 @@
 #   single-test runs : NOTIF_SINGLE_RUNS (default 30)
 #   whole-class runs : NOTIF_CLASS_RUNS  (default 10)
 # Per run it keeps the COMPLETE `am instrument` output and the unfiltered-by-truncation logcat lines for the
-# FinoraFlake (state timeline), FinoraNav (navigation effect decisions), AndroidRuntime (full crash stacks) and
-# ActivityManager (process start/death, relaunch) tags.
+# FinoraFlake (state timeline), FinoraNav (navigation effect decisions), FinoraStall (compose stall probe: lifecycle,
+# main-thread ping, draw passes, recomposer state, composition heartbeat), AndroidRuntime (full crash stacks) and
+# ActivityManager (process start/death, relaunch) tags, plus a *.wm.logcat.txt of ActivityTaskManager/WindowManager lines mentioning finora.
 # Test hooks (used only by the script regression tests): ADB, NOTIF_SKIP_INSTALL=1, NOTIF_OUT, NOTIF_WORKDIR.
 SD=$(dirname "$0")
 ADB=${ADB:-adb}
@@ -21,12 +22,13 @@ OUT="${NOTIF_OUT:-$GITHUB_WORKSPACE/notif-repeat}"
 mkdir -p "$OUT"
 S=${NOTIF_SINGLE_RUNS:-30}
 K=${NOTIF_CLASS_RUNS:-10}
-LOGTAGS="FinoraFlake:V FinoraNav:V AndroidRuntime:E ActivityManager:I"
+LOGTAGS="FinoraFlake:V FinoraNav:V FinoraStall:V AndroidRuntime:E ActivityManager:I"
 i=1
 while [ $i -le "$S" ]; do
   $ADB logcat -c
   $ADB shell am instrument -w -e class "$T" "$R" > "$OUT/single-$i.txt" 2>&1
   $ADB logcat -d -s $LOGTAGS > "$OUT/single-$i.logcat.txt" 2>&1
+  $ADB logcat -d -s ActivityTaskManager:I WindowManager:I 2>&1 | grep -i finora > "$OUT/single-$i.wm.logcat.txt" || true
   i=$((i+1))
 done
 i=1
@@ -34,6 +36,7 @@ while [ $i -le "$K" ]; do
   $ADB logcat -c
   $ADB shell am instrument -w -e class "$C" "$R" > "$OUT/class-$i.txt" 2>&1
   $ADB logcat -d -s $LOGTAGS > "$OUT/class-$i.logcat.txt" 2>&1
+  $ADB logcat -d -s ActivityTaskManager:I WindowManager:I 2>&1 | grep -i finora > "$OUT/class-$i.wm.logcat.txt" || true
   i=$((i+1))
 done
 # Classification + gate. Any failed/malformed/missing run, or inconsistent counts, => non-zero exit.

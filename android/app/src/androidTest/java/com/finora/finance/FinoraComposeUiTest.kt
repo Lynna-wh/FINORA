@@ -44,6 +44,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -55,9 +56,18 @@ class FinoraComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    /** Diagnostics only (see ComposeStallProbe): passive lifecycle/ping/draw/recomposer sampling for stall analysis. */
+    private val stallProbe = ComposeStallProbe { composeRule.mainClock.autoAdvance }
+
+    @After
+    fun stopComposeStallProbe() {
+        stallProbe.stop()
+    }
+
     @Before
     fun resetAppDatabaseForCleanUiState() {
         val app = composeRule.activity.application as FinoraApp
+        stallProbe.start(app)
         app.settingsReader = { app.database.dao().getSettings() }
         app.settingsFlowProvider = { app.repository.observeSettings() }
         app.notificationActivityLauncher = { ctx, launch -> ctx.startActivity(launch) }
@@ -109,8 +119,9 @@ class FinoraComposeUiTest {
             val finoraNodes = composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().size
             val seeded = runBlocking(Dispatchers.IO) { app.database.dao().getSettings() != null }
             android.util.Log.e("FinoraFlake", "reset TIMEOUT timeline=$resetTimeline")
+            android.util.Log.e(ComposeStallProbe.TAG, "reset TIMEOUT stall=${stallProbe.describe()}")
             throw AssertionError(
-                "reset timeout: isLoaded=${st.isLoaded} phase=${st.phase} finoraNodes=$finoraNodes settingsRowPresent=$seeded err=${st.errorMessage} timeline=$resetTimeline",
+                "reset timeout: isLoaded=${st.isLoaded} phase=${st.phase} finoraNodes=$finoraNodes settingsRowPresent=$seeded err=${st.errorMessage} timeline=$resetTimeline stall=${stallProbe.describe()}",
                 e
             )
         }
@@ -384,6 +395,7 @@ class FinoraComposeUiTest {
             android.util.Log.i("FinoraFlake", "wait[$label] satisfied timeline=$timeline")
         } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
             android.util.Log.e("FinoraFlake", "wait[$label] TIMEOUT timeline=$timeline")
+            android.util.Log.e(ComposeStallProbe.TAG, "wait[$label] TIMEOUT stall=${stallProbe.describe()}")
             val vm = ViewModelProvider(composeRule.activity)[FinoraViewModel::class.java]
             val st = vm.settingsState.value
             throw AssertionError(
@@ -393,7 +405,7 @@ class FinoraComposeUiTest {
                     "completed=${token?.let { app.notificationActionStore.isCompleted(it) }} storePending=${app.notificationActionStore.getPendingActions().map { it.token.takeLast(8) }} " +
                     "subsNodes=${composeRule.onAllNodesWithText("Langganan & Tagihan").fetchSemanticsNodes().size} " +
                     "txScreenNodes=${composeRule.onAllNodesWithText("Riwayat Transaksi").fetchSemanticsNodes().size} opState=${vm.operationState.value} " +
-                    "timeline=$timeline",
+                    "timeline=$timeline stall=${stallProbe.describe()}",
                 e
             )
         }
@@ -699,7 +711,7 @@ class FinoraComposeUiTest {
                 android.util.Log.i("FinoraFlake", "dberr[error-screen] satisfied timeline=$dbErrTimeline")
             } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
                 android.util.Log.e("FinoraFlake", "dberr[error-screen] TIMEOUT timeline=$dbErrTimeline")
-                throw AssertionError("dberr[error-screen] timeout after 5000 ms; readerCalls=${readerCalls.get()} timeline=$dbErrTimeline", e)
+                throw AssertionError("dberr[error-screen] timeout after 5000 ms; readerCalls=${readerCalls.get()} timeline=$dbErrTimeline stall=${stallProbe.describe()}", e)
             }
             assertTrue(composeRule.onAllNodesWithTag("pin_lock_screen").fetchSemanticsNodes().isEmpty())
 

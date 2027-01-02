@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -1604,6 +1605,19 @@ fun FinoraRoot(
     val pendingNotificationAction by vm.pendingNotificationAction.collectAsState()
     val activeNotificationContext by vm.activeNotificationContext.collectAsState()
     val notificationPersistenceError by vm.notificationPersistenceError.collectAsState()
+
+    // Diagnostics only: bounded (90 beats) composition heartbeat, active ONLY in debuggable builds (no-op in release).
+    // If beats stop while the main thread still answers pings, composition effects are no longer being resumed.
+    if ((LocalContext.current.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+        LaunchedEffect(Unit) {
+            var beats = 0
+            while (beats < 90) {
+                delay(1_000L)
+                beats++
+                android.util.Log.d("FinoraStall", "composition heartbeat n=$beats vm=${System.identityHashCode(vm)}")
+            }
+        }
+    }
 
     if (!settingsState.isLoaded) {
         SideEffect { android.util.Log.d("FinoraNav", "root branch=startup_guard vm=${System.identityHashCode(vm)} loaded=${settingsState.isLoaded}") }
