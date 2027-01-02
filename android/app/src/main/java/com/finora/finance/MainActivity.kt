@@ -1606,7 +1606,7 @@ fun FinoraRoot(
     val notificationPersistenceError by vm.notificationPersistenceError.collectAsState()
 
     if (!settingsState.isLoaded) {
-        SideEffect { android.util.Log.d("FinoraNav", "root branch=startup_guard") }
+        SideEffect { android.util.Log.d("FinoraNav", "root branch=startup_guard vm=${System.identityHashCode(vm)} loaded=${settingsState.isLoaded}") }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1675,7 +1675,7 @@ fun FinoraRoot(
     val txListState = rememberLazyListState()
 
     val navGraphReady = backStack != null
-    SideEffect { android.util.Log.d("FinoraNav", "root branch=main route=$route destination=${backStack?.destination?.route} graphReady=$navGraphReady pendingRoute=$pendingRoute phase=${settingsState.phase}") }
+    SideEffect { android.util.Log.d("FinoraNav", "root branch=main vm=${System.identityHashCode(vm)} route=$route destination=${backStack?.destination?.route} graphReady=$navGraphReady pendingRoute=$pendingRoute phase=${settingsState.phase}") }
     LaunchedEffect(settingsState.phase, pendingRoute, navGraphReady) {
         val decision = NavigationGate.decide(
             settingsAvailable = settingsState.phase == StartupSecurityPhase.SETTINGS_AVAILABLE,

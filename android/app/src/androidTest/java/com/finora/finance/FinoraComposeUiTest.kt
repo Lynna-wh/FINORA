@@ -77,9 +77,28 @@ class FinoraComposeUiTest {
         if (vm.settingsState.value.phase != StartupSecurityPhase.SETTINGS_AVAILABLE) {
             vm.retrySecurityInitialization()
         }
+        // Diagnostics only: the wait condition and the 15,000 ms timeout are unchanged. Each poll records (on change) the
+        // view-model identity, activity identity/lifecycle, semantics-root count and guard/FINORA node counts, so a failure
+        // shows whether the UI composition and this helper observe the SAME view-model and whether the UI ever recomposed.
+        val resetStart = android.os.SystemClock.elapsedRealtime()
+        val resetTimeline = mutableListOf<String>()
+        var resetLast = ""
+        fun resetSnapshot(): String {
+            val st = vm.settingsState.value
+            val act = composeRule.activity
+            return "vm=${System.identityHashCode(vm)} activity=${System.identityHashCode(act)} lifecycle=${act.lifecycle.currentState} " +
+                "loaded=${st.isLoaded} phase=${st.phase} roots=${composeRule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().size} " +
+                "guardNodes=${composeRule.onAllNodesWithTag("finora_startup_guard").fetchSemanticsNodes().size} " +
+                "finoraNodes=${composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().size} windowFocus=${act.hasWindowFocus()}"
+        }
         try {
             composeRule.waitUntil(timeoutMillis = 15_000L) {
                 val state = vm.settingsState.value
+                val snap = runCatching { resetSnapshot() }.getOrElse { "snapshotError=${it.javaClass.simpleName}" }
+                if (snap != resetLast && resetTimeline.size < 40) {
+                    resetLast = snap
+                    resetTimeline += "+${android.os.SystemClock.elapsedRealtime() - resetStart}ms $snap"
+                }
                 state.isLoaded &&
                     state.phase == StartupSecurityPhase.SETTINGS_AVAILABLE &&
                     composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().isNotEmpty()
@@ -89,8 +108,9 @@ class FinoraComposeUiTest {
             val st = vm.settingsState.value
             val finoraNodes = composeRule.onAllNodesWithText("FINORA").fetchSemanticsNodes().size
             val seeded = runBlocking(Dispatchers.IO) { app.database.dao().getSettings() != null }
+            android.util.Log.e("FinoraFlake", "reset TIMEOUT timeline=$resetTimeline")
             throw AssertionError(
-                "reset timeout: isLoaded=${st.isLoaded} phase=${st.phase} finoraNodes=$finoraNodes settingsRowPresent=$seeded err=${st.errorMessage}",
+                "reset timeout: isLoaded=${st.isLoaded} phase=${st.phase} finoraNodes=$finoraNodes settingsRowPresent=$seeded err=${st.errorMessage} timeline=$resetTimeline",
                 e
             )
         }
