@@ -14,9 +14,11 @@ import androidx.compose.ui.unit.dp
 import com.finora.finance.UiOperationState
 import com.finora.finance.core.designsystem.*
 import com.finora.finance.data.local.CategoryEntity
+import com.finora.finance.domain.model.CategoryKind
 import com.finora.finance.data.local.EmergencyFundConfigEntity
 import com.finora.finance.data.local.SavingsGoalEntity
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.PlanningEngine
 import com.finora.finance.domain.model.EmergencyFundStatus
 import com.finora.finance.ui.components.*
 
@@ -113,12 +115,13 @@ fun EmergencyFundScreen(
                         }
                     }
                 }
-                if (categories.isNotEmpty()) {
+                val expenseCategories = categories.filter { !it.isArchived && it.kind == CategoryKind.EXPENSE }
+                if (expenseCategories.isNotEmpty()) {
                     item { FinoraSectionHeader(title = "Kategori Pengeluaran Tersedia") }
-                    items(categories.filter { !it.isArchived }, key = { it.id }) { cat ->
+                    items(expenseCategories, key = { it.id }) { cat ->
                         FinanceSummaryCard(
                             label = cat.name,
-                            value = if (config?.essentialCategoryIdsCsv.orEmpty().contains(cat.id)) "Esensial" else "Non-Esensial",
+                            value = if (PlanningEngine.isCategoryEssential(config?.essentialCategoryIdsCsv.orEmpty(), cat.id)) "Esensial" else "Non-Esensial",
                             sublabel = "ID: ${cat.id}"
                         )
                     }
@@ -187,7 +190,7 @@ private fun EmergencyFundConfigDialog(
                     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Sembunyikan Pilihan" else "Pilih Kategori / Target") }
                     if (expanded) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            categories.filter { !it.isArchived }.forEach { cat ->
+                            categories.filter { !it.isArchived && it.kind == CategoryKind.EXPENSE }.forEach { cat ->
                                 val include = categoriesCsv.split(",").map { it.trim() }.contains(cat.id)
                                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                     Checkbox(

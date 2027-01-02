@@ -17,6 +17,8 @@ import com.finora.finance.data.local.AccountEntity
 import com.finora.finance.data.local.CategoryEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.engine.TransactionDirection
+import com.finora.finance.domain.model.CategoryKind
 import com.finora.finance.domain.model.TransactionStatus
 import com.finora.finance.domain.model.TransactionType
 import com.finora.finance.ui.components.*
@@ -56,9 +58,9 @@ fun TransactionsScreen(
     val visible = remember(transactions, filterType) {
         when (filterType) {
             "ALL" -> transactions
-            "INFLOW" -> transactions.filter { it.type in setOf(TransactionType.INCOME, TransactionType.REFUND, TransactionType.DEBT_BORROW, TransactionType.RECEIVABLE_REPAY_PRINCIPAL) }
-            "OUTFLOW" -> transactions.filter { it.type in setOf(TransactionType.EXPENSE, TransactionType.DEBT_INTEREST_PAID) }
-            "TRANSFER" -> transactions.filter { it.type in setOf(TransactionType.TRANSFER, TransactionType.SAVINGS_TRANSFER) }
+            "INFLOW" -> transactions.filter { it.type in TransactionDirection.INFLOW_TYPES }
+            "OUTFLOW" -> transactions.filter { it.type in TransactionDirection.OUTFLOW_TYPES }
+            "TRANSFER" -> transactions.filter { it.type in TransactionDirection.TRANSFER_TYPES }
             else -> transactions
         }
     }
@@ -128,7 +130,7 @@ fun TransactionsScreen(
                                     Text(
                                         Formatters.formatIdr(tx.amount, hideAmounts),
                                         style = MaterialTheme.typography.titleMedium.tabularNumeric(),
-                                        color = if (tx.type == TransactionType.EXPENSE) FinoraTheme.colors.expense else FinoraTheme.colors.income
+                                        color = if (TransactionDirection.isOutflow(tx.type)) FinoraTheme.colors.expense else FinoraTheme.colors.income
                                     )
                                     Text(tx.description, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                                     val accLabel = accountNames[tx.accountId] ?: tx.accountId
@@ -187,6 +189,7 @@ fun TransactionsScreen(
     refundTarget?.let { parent ->
         RefundDialog(
             parent = parent,
+            hideAmounts = hideAmounts,
             onDismiss = { refundTarget = null },
             onConfirm = { amount, accountId, notes, done ->
                 onRecordRefund(parent.id, amount, accountId, notes) { res ->
@@ -200,7 +203,7 @@ fun TransactionsScreen(
     deleteTarget?.let { tx ->
         FinoraConfirmDialog(
             title = "Batalkan (Void) Transaksi",
-            message = "Batalkan '${tx.description}' (${Formatters.formatIdr(tx.amount)})? Transaksi tetap tersimpan dengan status VOID beserta riwayat audit dan refund tertaut, tetapi tidak lagi dihitung dalam saldo, laporan, anggaran, dan proyeksi. Dapat dipulihkan jika masih konsisten.",
+            message = "Batalkan '${tx.description}' (${Formatters.formatIdr(tx.amount, hideAmounts)})? Transaksi tetap tersimpan dengan status VOID beserta riwayat audit dan refund tertaut, tetapi tidak lagi dihitung dalam saldo, laporan, anggaran, dan proyeksi. Dapat dipulihkan jika masih konsisten.",
             confirmLabel = "Void",
             isDestructive = true,
             onConfirm = { onDeleteTransaction(tx.id); deleteTarget = null },
@@ -263,7 +266,7 @@ private fun TransactionCreateDialog(
                         onSelect = { destinationAccountId = it }
                     )
                 } else if (type == TransactionType.EXPENSE) {
-                    CategoryDropdownSelector(label = "Kategori", categories = categories, selectedCategoryId = categoryId, onSelect = { categoryId = it }, allowNone = true)
+                    CategoryDropdownSelector(label = "Kategori", categories = categories, selectedCategoryId = categoryId, onSelect = { categoryId = it }, allowNone = true, kind = CategoryKind.EXPENSE)
                 }
                 FinoraDateField(label = "Tanggal", dateMillis = dateMillis, onDateChange = { dateMillis = it })
                 FinoraTextField(value = notes, onValueChange = { notes = it }, label = "Catatan", singleLine = false)
@@ -306,6 +309,7 @@ private fun TransactionCreateDialog(
 @Composable
 private fun RefundDialog(
     parent: TransactionEntity,
+    hideAmounts: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (Long, String, String, (Result<TransactionEntity>) -> Unit) -> Unit
 ) {
@@ -320,7 +324,7 @@ private fun RefundDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(FinoraSpacing.sm)) {
                 Text(
-                    "Transaksi asal: ${parent.description} (${Formatters.formatIdr(parent.amount)})",
+                    "Transaksi asal: ${parent.description} (${Formatters.formatIdr(parent.amount, hideAmounts)})",
                     style = MaterialTheme.typography.bodySmall
                 )
                 FinoraAmountField(rawDigits = digits, onDigitsChange = { digits = it }, label = "Nominal Refund (IDR)")

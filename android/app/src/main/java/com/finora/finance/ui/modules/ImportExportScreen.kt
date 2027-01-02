@@ -71,7 +71,9 @@ fun ImportExportScreen(
                     val lower = fileName.lowercase()
                     val rows = context.contentResolver.openInputStream(uri)?.use { input ->
                         when {
-                            lower.endsWith(".xlsx") -> XlsxImporter.parseWorkbook(input).firstOrNull()?.rows ?: emptyList()
+                            lower.endsWith(".xlsx") -> TabularImportEngine.pickTransactionSheetRows(
+                                XlsxImporter.parseWorkbook(input).map { it.rows }
+                            )
                             else -> CsvExporterImporter.parseCsv(input)
                         }
                     } ?: throw IllegalStateException("Berkas tidak dapat dibaca.")
@@ -90,7 +92,9 @@ fun ImportExportScreen(
                     typeColumn = header.indexOfOr(1, "tipe", "type", "jenis"),
                     descriptionColumn = header.indexOfOr(2, "deskripsi", "description", "keterangan"),
                     amountColumn = header.indexOfOr(4, "nominal", "amount", "jumlah"),
-                    notesColumn = header.indexOf("catatan", "notes", "note").takeIf { it >= 0 }
+                    categoryColumn = header.indexOf("kategori", "category").takeIf { it >= 0 },
+                    notesColumn = header.indexOf("catatan", "notes", "note").takeIf { it >= 0 },
+                    statusColumn = header.indexOf("status").takeIf { it >= 0 }
                 )
                 previewRows = rows
                 previewFileName = fileName
@@ -121,11 +125,11 @@ fun ImportExportScreen(
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
-                            CsvExporterImporter.exportTransactions(out, transactions)
+                            CsvExporterImporter.exportTransactions(out, transactions, accounts.associate { it.id to it.name })
                         } ?: throw IllegalStateException("Tidak dapat menulis berkas.")
                     }
                 }
-                res.onSuccess { statusMessage = "Ekspor CSV selesai (${transactions.size} transaksi)." }
+                res.onSuccess { written -> statusMessage = "Ekspor CSV selesai ($written transaksi aktif)." }
                     .onFailure { errorMessage = it.message ?: "Ekspor CSV gagal." }
             }
         }
@@ -143,7 +147,7 @@ fun ImportExportScreen(
                         } ?: throw IllegalStateException("Tidak dapat menulis berkas.")
                     }
                 }
-                res.onSuccess { statusMessage = "Ekspor XLSX selesai (${transactions.size} transaksi)." }
+                res.onSuccess { written -> statusMessage = "Ekspor XLSX selesai ($written transaksi aktif)." }
                     .onFailure { errorMessage = it.message ?: "Ekspor XLSX gagal." }
             }
         }

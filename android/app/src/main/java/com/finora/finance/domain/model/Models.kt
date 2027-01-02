@@ -258,7 +258,9 @@ data class ImportColumnMapping(
     val amountColumn: Int,
     val categoryColumn: Int? = null,
     val notesColumn: Int? = null,
-    val hasHeaderRow: Boolean = true
+    val hasHeaderRow: Boolean = true,
+    /** Optional "Status" column (e.g. from the app's own CSV export); VOIDED/REVERSED rows are never imported. */
+    val statusColumn: Int? = null
 )
 
 @Serializable

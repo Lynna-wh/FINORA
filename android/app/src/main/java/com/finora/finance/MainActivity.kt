@@ -1811,7 +1811,16 @@ fun FinoraRoot(
                             }
                         }
                     }
-                    items(transactions.take(10), key = { it.id }) { tx ->
+                    val recentActive = transactions.filter { FinancialEngine.isActive(it) }.take(10)
+                    if (recentActive.isEmpty()) {
+                        item(key = "home_recent_empty") {
+                            FinoraEmptyState(
+                                title = "Belum ada transaksi",
+                                description = "Catat transaksi pertama Anda lewat tombol Transaksi."
+                            )
+                        }
+                    }
+                    items(recentActive, key = { it.id }) { tx ->
                         FinanceSummaryCard(
                             label = "${tx.type.name} · ${Formatters.formatDateId(tx.dateMillis)}",
                             value = Formatters.formatIdr(tx.amount, hideAmounts),
@@ -2066,6 +2075,7 @@ fun FinoraRoot(
                 val opState by vm.operationState.collectAsState()
                 NotificationsScreen(
                     notificationsEnabled = settingsState.settings.notificationsEnabled,
+                    hideAmounts = hideAmounts,
                     reminders = remindersState,
                     recurring = recurringState,
                     subscriptions = subsState,

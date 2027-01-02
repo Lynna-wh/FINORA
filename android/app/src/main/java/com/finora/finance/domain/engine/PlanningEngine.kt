@@ -236,17 +236,42 @@ object PlanningEngine {
         )
     }
 
+    /**
+     * Transaction types a recurring schedule may generate. Types that require a linked debt,
+     * savings goal, parent transaction or reconciliation context cannot be produced by a bare
+     * schedule without creating an orphaned cash movement.
+     */
+    val RECURRING_SUPPORTED_TYPES: Set<TransactionType> = setOf(
+        TransactionType.INCOME,
+        TransactionType.EXPENSE,
+        TransactionType.TRANSFER,
+        TransactionType.SAVINGS_TRANSFER
+    )
+
+    /** Parses the stored CSV of essential category IDs (exact tokens, trimmed, empty tokens dropped). */
+    fun parseEssentialCategoryIds(csv: String): Set<String> =
+        csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    /**
+     * Single rule shared by the engine and the UI: an empty list means "all expense categories are
+     * essential"; otherwise the category ID must match a token exactly (no substring matching).
+     */
+    fun isCategoryEssential(csv: String, categoryId: String): Boolean {
+        val ids = parseEssentialCategoryIds(csv)
+        return ids.isEmpty() || categoryId in ids
+    }
+
+    /** Canonical CSV: trimmed tokens, no empties, no duplicates, original order preserved. */
+    fun normalizeEssentialCategoryCsv(csv: String): String =
+        csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+
     fun computeEmergencyFundStatus(
         config: EmergencyFundConfigEntity,
         transactions: List<TransactionEntity>,
         savingsGoals: List<SavingsGoalEntity>,
         nowMillis: Long = System.currentTimeMillis()
     ): EmergencyFundStatus {
-        val essentialSet = config.essentialCategoryIdsCsv
-            .split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        val essentialSet = parseEssentialCategoryIds(config.essentialCategoryIdsCsv)
 
         val ninetyDaysAgo = nowMillis - 90L * DAY_MS
         val monthTotals = mutableMapOf<String, Long>()

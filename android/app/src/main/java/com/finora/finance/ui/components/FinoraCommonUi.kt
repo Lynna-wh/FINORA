@@ -26,6 +26,7 @@ import com.finora.finance.data.local.AccountEntity
 import com.finora.finance.data.local.CategoryEntity
 import com.finora.finance.data.local.TransactionEntity
 import com.finora.finance.domain.engine.Formatters
+import com.finora.finance.domain.model.CategoryKind
 import com.finora.finance.domain.model.TransactionStatus
 import com.finora.finance.domain.model.TransactionType
 import java.time.Instant
@@ -222,9 +223,11 @@ fun CategoryDropdownSelector(
     selectedCategoryId: String?,
     onSelect: (String?) -> Unit,
     modifier: Modifier = Modifier,
-    allowNone: Boolean = false
+    allowNone: Boolean = false,
+    /** When set, only categories of this kind are offered (e.g. EXPENSE for an expense transaction). */
+    kind: CategoryKind? = null
 ) {
-    val activeCats = remember(categories) { categories.filter { !it.isArchived } }
+    val activeCats = remember(categories, kind) { categories.filter { !it.isArchived && (kind == null || it.kind == kind) } }
     var expanded by remember { mutableStateOf(false) }
     val selected = activeCats.firstOrNull { it.id == selectedCategoryId }
     val colors = FinoraTheme.colors

@@ -191,11 +191,11 @@ fun ReportsScreen(
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
-                            CsvExporterImporter.exportTransactions(out, transactions)
+                            CsvExporterImporter.exportTransactions(out, transactions, accounts.associate { it.id to it.name })
                         } ?: throw IllegalStateException("Tidak dapat menulis berkas CSV.")
                     }
                 }
-                res.onSuccess { statusMessage = "Laporan CSV berhasil diekspor (${transactions.size} transaksi)." }
+                res.onSuccess { written -> statusMessage = "Laporan CSV berhasil diekspor ($written transaksi aktif)." }
                     .onFailure { errorMessage = it.message ?: "Ekspor CSV gagal." }
             }
         }

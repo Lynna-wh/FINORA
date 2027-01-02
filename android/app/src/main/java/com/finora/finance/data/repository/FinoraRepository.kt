@@ -669,6 +669,9 @@ class FinoraRepository(
         val saved = db.withTransaction {
             require(rec.title.isNotBlank()) { "Judul transaksi berulang wajib diisi." }
             require(rec.amount > 0L) { "Nominal transaksi berulang harus lebih dari Rp0." }
+            require(rec.type in PlanningEngine.RECURRING_SUPPORTED_TYPES) {
+                "Tipe '${rec.type.name}' tidak dapat dijadwalkan berulang."
+            }
             val acc = requireNotNull(dao.getAccountById(rec.accountId)) { "Akun tidak ditemukan." }
             require(acc.isActive && !acc.isArchived) {
                 "Akun '${acc.name}' tidak aktif atau sudah diarsipkan."
@@ -841,7 +844,7 @@ class FinoraRepository(
                 id = "singleton",
                 targetMonths = targetMonths.coerceIn(1, 36),
                 linkedGoalId = linkedGoalId?.takeIf { it.isNotBlank() },
-                essentialCategoryIdsCsv = essentialCategoryIdsCsv,
+                essentialCategoryIdsCsv = PlanningEngine.normalizeEssentialCategoryCsv(essentialCategoryIdsCsv),
                 monthlyTargetContribution = monthlyTargetContribution?.takeIf { it > 0L },
                 updatedAt = System.currentTimeMillis()
             )

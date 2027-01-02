@@ -28,6 +28,7 @@ import com.finora.finance.data.local.ReminderEntity
 import com.finora.finance.data.local.SubscriptionBillEntity
 import com.finora.finance.domain.engine.Formatters
 import com.finora.finance.domain.engine.PlanningEngine
+import com.finora.finance.domain.model.CategoryKind
 import com.finora.finance.domain.model.RecurrenceFrequency
 import com.finora.finance.domain.model.TransactionType
 import com.finora.finance.ui.components.*
@@ -38,6 +39,7 @@ import com.finora.finance.ui.components.*
 @Composable
 fun NotificationsScreen(
     notificationsEnabled: Boolean,
+    hideAmounts: Boolean,
     reminders: List<ReminderEntity>,
     recurring: List<RecurringTransactionEntity>,
     subscriptions: List<SubscriptionBillEntity>,
@@ -139,7 +141,7 @@ fun NotificationsScreen(
                                 }
                                 Text(
                                     "${rem.kind} · ${Formatters.formatDateId(rem.dueDateMillis)}" +
-                                        (rem.amount?.let { " · ${Formatters.formatIdr(it)}" } ?: ""),
+                                        (rem.amount?.let { " · ${Formatters.formatIdr(it, hideAmounts)}" } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
@@ -181,7 +183,7 @@ fun NotificationsScreen(
                                     )
                                 }
                                 Text(
-                                    "${rec.type.name} · ${rec.frequency.name} · ${Formatters.formatIdr(rec.amount)}",
+                                    "${rec.type.name} · ${rec.frequency.name} · ${Formatters.formatIdr(rec.amount, hideAmounts)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant
                                 )
@@ -206,7 +208,7 @@ fun NotificationsScreen(
                     items(subscriptions.filter { it.isActive }, key = { "sub-${it.id}" }) { sub ->
                         FinanceSummaryCard(
                             label = sub.name,
-                            value = Formatters.formatIdr(sub.amount),
+                            value = Formatters.formatIdr(sub.amount, hideAmounts),
                             sublabel = "Jatuh tempo ${Formatters.formatDateId(PlanningEngine.effectiveDueMillis(sub))} · ${sub.cycle.name}"
                         )
                     }
@@ -369,7 +371,10 @@ private fun RecurringCreateDialog(
                 FinoraChipRow(
                     items = listOf("EXPENSE" to "Keluar", "INCOME" to "Masuk"),
                     selectedKey = type.name,
-                    onSelect = { key -> type = if (key == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE }
+                    onSelect = { key ->
+                        type = if (key == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE
+                        categoryId = null // a category of the other kind must not stay selected invisibly
+                    }
                 )
                 FinoraAmountField(rawDigits = amountDigits, onDigitsChange = { amountDigits = it }, label = "Nominal (IDR)")
                 if (activeAccounts.isEmpty()) {
@@ -377,7 +382,14 @@ private fun RecurringCreateDialog(
                 } else {
                     AccountDropdownSelector(label = "Akun", accounts = activeAccounts, selectedAccountId = accountId, onSelect = { accountId = it })
                 }
-                CategoryDropdownSelector(label = "Kategori", categories = categories, selectedCategoryId = categoryId, onSelect = { categoryId = it }, allowNone = true)
+                CategoryDropdownSelector(
+                    label = "Kategori",
+                    categories = categories,
+                    selectedCategoryId = categoryId,
+                    onSelect = { categoryId = it },
+                    allowNone = true,
+                    kind = if (type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+                )
                 FinoraChipRow(
                     items = RecurrenceFrequency.entries.filter { it != RecurrenceFrequency.CUSTOM }.map { it.name to it.name },
                     selectedKey = frequency.name,

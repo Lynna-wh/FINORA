@@ -147,16 +147,27 @@ object CsvExporterImporter {
         return rows
     }
 
-    fun exportTransactions(output: OutputStream, transactions: List<TransactionEntity>) {
+    /**
+     * Exports only ACTIVE transactions (status is not REVERSED/VOIDED). A voided or reversed row must
+     * never leave the app as an ordinary row: re-importing such a file would resurrect it as POSTED.
+     * The "Akun" column uses the account name when [accountNames] knows the id, otherwise the raw id.
+     * Returns the number of data rows written.
+     */
+    fun exportTransactions(
+        output: OutputStream,
+        transactions: List<TransactionEntity>,
+        accountNames: Map<String, String> = emptyMap()
+    ): Int {
+        val rows = transactions.filter { FinancialEngine.isActive(it) }
         output.bufferedWriter(Charsets.UTF_8).use { writer ->
             writer.appendLine("Tanggal,Tipe,Deskripsi,Akun,Nominal IDR,Status,Catatan")
-            for (tx in transactions) {
+            for (tx in rows) {
                 writer.appendLine(
                     listOf(
                         Formatters.formatDateId(tx.dateMillis, "yyyy-MM-dd"),
                         tx.type.name,
                         escape(neutralizeExportText(tx.description)),
-                        escape(neutralizeExportText(tx.accountId)),
+                        escape(neutralizeExportText(accountNames[tx.accountId] ?: tx.accountId)),
                         tx.amount.toString(),
                         tx.status.name,
                         escape(neutralizeExportText(tx.notes))
@@ -164,6 +175,7 @@ object CsvExporterImporter {
                 )
             }
         }
+        return rows.size
     }
 
     private fun escape(s: String): String =
@@ -177,7 +189,9 @@ object XlsxExporter {
         output: OutputStream,
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>
-    ) {
+    ): Int {
+        // Active transactions only (same rule as CSV): voided/reversed rows must not be re-importable.
+        val activeTransactions = transactions.filter { FinancialEngine.isActive(it) }
         ZipOutputStream(output).use { zip ->
             fun put(path: String, content: String) {
                 zip.putNextEntry(ZipEntry(path))
@@ -223,10 +237,11 @@ object XlsxExporter {
             val accRows = listOf(listOf("Akun", "Tipe", "Saldo IDR")) +
                 accounts.map { listOf(it.name, it.type.name, it.cachedBalance) }
             val txRows = listOf(listOf("Tanggal", "Tipe", "Deskripsi", "Nominal IDR")) +
-                transactions.map { listOf(Formatters.formatDateId(it.dateMillis, "yyyy-MM-dd"), it.type.name, it.description, it.amount) }
+                activeTransactions.map { listOf(Formatters.formatDateId(it.dateMillis, "yyyy-MM-dd"), it.type.name, it.description, it.amount) }
             put("xl/worksheets/sheet1.xml", sheetXml(accRows))
             put("xl/worksheets/sheet2.xml", sheetXml(txRows))
         }
+        return activeTransactions.size
     }
 
     private fun sheetXml(rows: List<List<Any>>): String {
@@ -606,6 +621,34 @@ object TabularImportEngine {
     )
     private val EXCEL_EPOCH = LocalDate.of(1899, 12, 30)
 
+    /**
+     * Only self-contained ledger types can be imported. Types that must be linked to a debt,
+     * savings goal, parent transaction or second account (debt/receivable principal, savings,
+     * refund, transfer, opening balance, reconciliation) would create cash movements without the
+     * record they belong to, so they are rejected per row instead of being silently imported.
+     */
+    val IMPORTABLE_TYPES: Set<TransactionType> = setOf(
+        TransactionType.INCOME,
+        TransactionType.EXPENSE,
+        TransactionType.DEBT_INTEREST_PAID,
+        TransactionType.RECEIVABLE_INTEREST_RECEIVED
+    )
+
+    /**
+     * Picks the sheet rows to import from a parsed workbook: the first sheet whose header row has
+     * both a date-like and an amount-like column; falls back to the first sheet (previous behaviour).
+     * Needed because the app's own XLSX export lists the accounts sheet first.
+     */
+    fun pickTransactionSheetRows(sheets: List<List<List<String>>>): List<List<String>> {
+        fun hasAny(header: List<String>, vararg names: String) =
+            header.any { cell -> names.any { cell.trim().lowercase().contains(it) } }
+        val match = sheets.firstOrNull { rows ->
+            val header = rows.firstOrNull() ?: return@firstOrNull false
+            hasAny(header, "tanggal", "date") && hasAny(header, "nominal", "amount", "jumlah")
+        }
+        return match ?: sheets.firstOrNull() ?: emptyList()
+    }
+
     fun previewImport(
         rows: List<List<String>>,
         mapping: ImportColumnMapping,
@@ -644,8 +687,13 @@ object TabularImportEngine {
                 errors += ImportRowError(rowNum, "Format tanggal tidak valid: '$rawDate'", row.joinToString(" | "))
                 continue
             }
+            val rawStatus = mapping.statusColumn?.let { row.getOrNull(it).orEmpty() }.orEmpty().trim().uppercase()
+            if (rawStatus == "VOIDED" || rawStatus == "REVERSED") {
+                errors += ImportRowError(rowNum, "Baris berstatus $rawStatus tidak diimpor.", row.joinToString(" | "))
+                continue
+            }
             val type = parseTransactionType(rawType)
-            if (type == null || type == TransactionType.TRANSFER || type == TransactionType.SAVINGS_TRANSFER) {
+            if (type == null || type !in IMPORTABLE_TYPES) {
                 errors += ImportRowError(rowNum, "Tipe transaksi tidak didukung untuk impor: '$rawType'", row.joinToString(" | "))
                 continue
             }
